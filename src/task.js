@@ -1,7 +1,7 @@
 import { createRequestJournal, recoverRequestJournal } from "./request-journal.js";
 import { snapshotTeam } from "./teams.js";
 import { randomUUID } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { privateDirectory, writePrivateJson, redact } from "./storage.js";
 const terminal = new Set([
@@ -45,8 +45,17 @@ export function createTask({
     runtimes = new Set(),
     requests = new Map(),
     journals = new Map();
-  const closeJournals = () => {
-    for (const journal of journals.values()) journal.close();
+  const closeJournals = ({ pruneFolded = false } = {}) => {
+    for (const [requestId, journal] of journals.entries()) {
+      journal.close();
+      if (pruneFolded) {
+        const req = requests.get(requestId);
+        if (req && !["preparing", "in_flight"].includes(req.status)) {
+          try { rmSync(join(home, "requests", requestId + ".events.jsonl"), { force: true }); }
+          catch {}
+        }
+      }
+    }
   };
   const record = {
     formatVersion: 2,
@@ -128,6 +137,8 @@ export function createTask({
         };
         const safe = redact(snapshot, [...secrets, ...(request._secrets ?? [])]);
         delete safe._secrets;
+        if (folded) request._redactedCache = safe;
+        else delete request._redactedCache;
         if (writeRequest) writeRequest(safe);
         else {
           writePrivateJson(join(home, "requests", request.id + ".json"), safe);
@@ -169,8 +180,13 @@ export function createTask({
     },
     requests() {
       return [...requests.values()].map((r) => {
+        if (r._redactedCache && !["preparing", "in_flight"].includes(r.status)) {
+          return r._redactedCache;
+        }
         const safe = redact(r, [...secrets, ...(r._secrets ?? [])]);
         delete safe._secrets;
+        delete safe._redactedCache;
+        if (!["preparing", "in_flight"].includes(r.status)) r._redactedCache = safe;
         return safe;
       });
     },
@@ -218,7 +234,7 @@ export function createTask({
       record.error = error;
       record.endedAt = new Date().toISOString();
       record.usage = task.rootOwner?.rootTask===task ? task.rootOwner.usage() : task.usage();
-      try { save(); } finally { closeJournals(); }
+      try { save(); } finally { closeJournals({ pruneFolded: true }); }
     },
     stop(error) {
       record.stopReason = error.message;

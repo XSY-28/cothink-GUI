@@ -1,4 +1,4 @@
-import { observedIdentity, reviewFamily } from "./project-review.js";
+import { observedIdentity, parseJsonVerdict, reviewFamily } from "./project-review.js";
 import { workModelIdentity } from "./model-roster.js";
 import { problem, readRequest, readTask } from './task.js';
 import { coveringProcessCheck, digest, ownedPhysicalRequest } from "./project-collaboration-evidence.js";
@@ -85,7 +85,7 @@ export function reviewReceipt(stage,review,call) {
   try{
     // The first user block may also contain appended, separately granted attachments.
     actual=JSON.parse(content.split("\n\n[User attachment ")[0]).review;
-    verdict=JSON.parse(call.text);
+    verdict=parseJsonVerdict(call.text);
   }catch{}
   if(!actual||digest(actual)!==digest(review.artifact)||call.stageId!==stage.id||!call.sent||
     !["pass","reject","uncertain"].includes(verdict?.verdict)||typeof verdict.observation!=="string"||!verdict.observation.trim())

@@ -21,7 +21,9 @@ import {readFrozenSkill,taskSkillDirectory} from './skill-resources.js';
 import {runtimeCapabilitySnapshot,createCapabilityTool} from './builtin-skills.js';
 import {projectMcpSummary,discoverProjectMcp} from './project-mcp-work.js';
 import { createModelRuntime, effectiveTaskModel } from "./pi-model-runtime.js";
+import { secretValues, auditHostResources } from "./pi-secrets.js";
 export { createModelRuntime, projectModelFacts, projectRoutingBudget, inspectProviderMetadata } from "./pi-model-runtime.js";
+export { secretValues, auditHostResources } from "./pi-secrets.js";
 
 export const managedSettings = {
   retry: { enabled: false, provider: { maxRetries: 0, timeoutMs: 0 } },
@@ -33,40 +35,6 @@ export const managedSettings = {
   fullscreenExitOutput: "resume-hint",
   fullscreenCopyOnSelect: true,
 };
-export function secretValues(home) {
-  const values = [];
-  for (const name of ["auth.json", "models.json"]) {
-    try {
-      const walk = (o) => {
-        for (const [k, v] of Object.entries(o ?? {})) {
-          if (
-            typeof v === "string" &&
-            /key|token|secret/i.test(k) &&
-            v.length > 3
-          )
-            values.push(v);
-          else if (v && typeof v === "object") walk(v);
-        }
-      };
-      walk(JSON.parse(readFileSync(join(home, "pi", name), "utf8")));
-    } catch (e) {
-      if (e.code !== "ENOENT") throw e;
-    }
-  }
-  return values;
-}
-// Explicitly selected native extensions are trusted code. Hashes record provenance,
-// not permission or an OS sandbox. Agent-sync still controls formal file acceptance.
-export function auditHostResources(paths = [], cwd = process.cwd()) {
-  return paths.map((path) => {
-    const absolute = realpathSync(resolve(cwd, path));
-    return {
-      path: absolute,
-      sha256: createHash("sha256").update(readFileSync(absolute)).digest("hex"),
-      kind: "extension",
-    };
-  });
-}
 const resourceWithin=(root,path)=>{const rel=relative(root,path);return rel===""||(!isAbsolute(rel)&&!/^\.\.(?:[\\/]|$)/.test(rel));};
 let transportConfigured = false;
 // Disposing a session cannot undo arbitrary timers/children from a host import.
@@ -247,10 +215,11 @@ export async function createRuntime({
       },
     });
     const rawNativeStreams = {};
+    const wrappedNativeStreams = {};
     for (const method of ["stream", "streamSimple"]) {
       const original = mr[method].bind(mr);
       rawNativeStreams[method] = original;
-      mr[method] = (model, context, options) => {
+      const wrapped = (model, context, options) => {
         // Pi's direct virtual route re-enters streamSimple with the physical model.
         if (method === "streamSimple" && model.api === "pi-virtual")
           return original(model, context, {
@@ -262,6 +231,8 @@ export async function createRuntime({
           });
         return policy.stream(model, context, options, original);
       };
+      wrappedNativeStreams[method] = wrapped;
+      mr[method] = wrapped;
     }
     const settingsManager = SettingsManager.inMemory(managedSettings);
     // Explicit task resources, never project .pi settings; native children inherit this public trust policy.
@@ -760,6 +731,9 @@ export async function createRuntime({
             unsubscribeError();
             unsubscribe();
             session.dispose();
+            for (const method of ["stream", "streamSimple"]) {
+              if (mr[method] === wrappedNativeStreams[method]) mr[method] = rawNativeStreams[method];
+            }
             if(manager.buildSessionProjection===conversationProjection)manager.buildSessionProjection=originalProjection;
             if(lateOutputError)throw lateOutputError;
           } catch(error) {

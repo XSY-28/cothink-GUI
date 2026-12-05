@@ -117,3 +117,7 @@
 .code-actions { display:flex; align-items:center; flex-wrap:wrap; gap:2px; color:var(--muted); font-size:12px; }
 .code-actions button { font-size:inherit; }
 .code-actions + pre:not([hidden]) { margin-top:5px; }
+.tok-comment { color: var(--tok-comment); font-style: italic; }
+.tok-string { color: var(--tok-string); }
+.tok-keyword { color: var(--tok-keyword); font-weight: 500; }
+.tok-number { color: var(--tok-number); }

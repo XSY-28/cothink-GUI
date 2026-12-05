@@ -278,7 +278,7 @@ export function bindReadonlyRoles(task,{admission,cwd}) {
         task.save();
         return {assignmentId:stage.id,workId:a.workId,status:a.status,sessionId:stage.sessionId,
           resultRequestId:a.resultRequestId,reportDigest:a.reportDigest,report:request?.text,error:a.error,treatment:a.treatment,reviewReceipt:a.reviewReceipt,
-          progressReports:monitor().reports?.(source,"main")??[]};
+          progressReports:monitor().reports?.(source,actor)??[]};
       });
     },
     close(options){return closing??=finalize(options);},

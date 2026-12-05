@@ -2,7 +2,8 @@ import {createGuiFileCommands} from "./features/files/fileCommands.js";
 import {useEditorPersistence} from "./useEditorPersistence.js";
 import {defaultTurnOptions,editorTurnInput,GUI_INPUT_VERSION,retiredReviewOption} from "../../src/gui-turn-options.js";
 import {materialType} from "../../src/gui-material-types.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createApiCommands, capTasks } from "./api-commands.js";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readingFactSaved, mergeReadingView, createDraftBook, readPending, readCreations, writeGuiStorage } from "./view.js";
 import { saveWorkspaceChange } from "./api.js";
 import { useSessionSearch } from "./features/navigation/useSessionSearch.js";
@@ -13,7 +14,7 @@ const emptyBootstrap = { teams: [], models: [], providers: [], sessions: [], wor
 /** One owner for host snapshots, draft persistence and once-only mutations.
  * Display choices and feature-local forms intentionally live outside this hook.
  */
-export function useGuiWorkspace(api) {
+export function useGuiWorkspace(api, { loadTaskOnOpen = true } = {}) {
   const [bootstrap, setBootstrap] = useState(emptyBootstrap);
   const [ready, setReady] = useState(false);
   const [workspaceId, setWorkspaceId] = useState(null);
@@ -29,29 +30,23 @@ export function useGuiWorkspace(api) {
   const creatingSessions = useRef(new Set()), unknownCreations=useRef(null);
   unknownCreations.current ??= readCreations();
   function rememberCreation(scope,row){
-    if(row)unknownCreations.current.set(scope,row);
-    else unknownCreations.current.delete(scope);
-    try{sessionStorage.setItem("cothink.creations",JSON.stringify([...unknownCreations.current]));}catch{}
+    if(row)unknownCreations.current.set(scope,row); else unknownCreations.current.delete(scope);
+    writeGuiStorage("cothink.creations", unknownCreations.current.size ? [...unknownCreations.current] : null);
   }
   const creationIntent=useRef(null), home=useRef(null);
   const [creating,setCreating]=useState(null), [creationNotice,setCreationNotice]=useState(()=>[...unknownCreations.current.values()].at(-1)??null);
   const [homeDraft,setHomeDraft]=useState(null);
-  function setHome(row) {home.current=row;setHomeDraft(row);}
+  const setHome = row => {home.current=row;setHomeDraft(row);};
   const homeEditorId=id=>id || HOME;
   const [task, setTask] = useState(null);
   const [tasksById, setTasksById] = useState({});
+  const rememberTask = useCallback(value => setTasksById(current => capTasks(current, value, selectedTask.current)), []);
   const [draft, setDraftText] = useState("");
   const [workChoices, setWorkChoices] = useState({});
   const [materialRows,setMaterialRows]=useState({});
   const pendingUploads=useRef(new Map()),materialBatches=useRef(new Set()),removedUploads=useRef(new Set());
-  function putMaterialRow(editorId,row){
-    setMaterialRows(prior=>({...prior,[editorId]:{...prior[editorId],[row.uploadId??row.id]:row}}));
-  }
-  function forgetMaterialRow(editorId,key){
-    setMaterialRows(prior=>{
-      const rows={...prior[editorId]};delete rows[key];return {...prior,[editorId]:rows};
-    });
-  }
+  const putMaterialRow=(editorId,row)=>setMaterialRows(prior=>({...prior,[editorId]:{...prior[editorId],[row.uploadId??row.id]:row}}));
+  const forgetMaterialRow=(editorId,key)=>setMaterialRows(prior=>{const rows={...prior[editorId]};delete rows[key];return {...prior,[editorId]:rows};});
   const [draftConflicts,setDraftConflicts] = useState({});
   const conflicts = useRef(new Map());
   function syncEditor(sessionId) {
@@ -95,10 +90,7 @@ export function useGuiWorkspace(api) {
   const [error, updateError] = useState("");
   // Clear a recovered association's error only if no later error replaced it.
   const errorRevision = useRef(0), submissionError = useRef(null);
-  function setError(message) {
-    ++errorRevision.current;
-    updateError(message);
-  }
+  const setError = message => {++errorRevision.current;updateError(message);};
   const selected = useRef(null), selectedTask = useRef(null);
   const book = useRef(createDraftBook(true)), draftTimers = useRef(new Map());
   const draftQueue = useRef(Promise.resolve()), submissionBusy = useRef(false);
@@ -234,13 +226,13 @@ export function useGuiWorkspace(api) {
       const value = await api.read("task", {id: taskId});
       if (!mounted.current || selected.current !== sessionId || request !== taskRequest.current) return null;
       setTask(value);
-      setTasksById(current => ({...current, [value.id]: value}));
+      rememberTask(value);
       return value;
     } catch (e) {
       if (selected.current === sessionId && request === taskRequest.current) setError(e.message);
       return null;
     }
-  }, [api]);
+  }, [api, rememberTask]);
   function showReadingFailure(id) {
     if (!mounted.current || selected.current !== id) return;
     const failure = views.current.get(id)?.failures.values().next().value;
@@ -325,7 +317,7 @@ export function useGuiWorkspace(api) {
       reconcileEditor(sessionId,value,observed);
       reconcileReadSelection(value);
       syncEditor(sessionId);
-      await selectTask(taskId || value.turns.at(-1)?.taskId || null, sessionId);
+      if (loadTaskOnOpen) await selectTask(taskId || value.turns.at(-1)?.taskId || null, sessionId);
       if (request !== selectionRequest.current) return null;
       if (listQuery.current.scope === "project") void loadSessions();
       return value;
@@ -479,6 +471,21 @@ export function useGuiWorkspace(api) {
     if (selected.current === sessionId && selection === selectionRequest.current) await (session?.workspaceId !== undefined ? selectWorkspace(workspaceRef.current === null ? null : bootstrap.workspaces?.find(row=>row.id === workspaceRef.current)) : selectProject(projectRef.current));
     await refresh();
   }
+  async function deleteSession(sessionId) {
+    const selection = selectionRequest.current;
+    clearTimeout(draftTimers.current.get(sessionId));
+    draftTimers.current.delete(sessionId);
+    await draftQueue.current.catch(() => {});
+    const result = await api.action("session.delete", { sessionId });
+    book.current.restore(sessionId, {});
+    if (selected.current === sessionId && selection === selectionRequest.current) {
+      await (session?.workspaceId !== undefined
+        ? selectWorkspace(workspaceRef.current === null ? null : bootstrap.workspaces?.find(row => row.id === workspaceRef.current))
+        : selectProject(projectRef.current));
+    }
+    await refresh();
+    return result;
+  }
   const refresh = useCallback(async () => {
     if (refreshing.current) { refreshAgain.current = true; return; }
     refreshing.current = true;
@@ -524,7 +531,7 @@ export function useGuiWorkspace(api) {
         taskId && api.read("task", {id: taskId}).then(value => {
           if (mounted.current && selectionRequest.current === selection && taskRequest.current === taskSelection) {
             setTask(value);
-            setTasksById(current => ({...current, [value.id]: value}));
+            rememberTask(value);
           }
         }),
       ]);
@@ -537,6 +544,34 @@ export function useGuiWorkspace(api) {
       }
     }
   }, [api]);
+
+  const progressRefreshing = useRef(false);
+  const refreshProgress = useCallback(async (event) => {
+    const id = selected.current;
+    if (!id || (event?.sessionId && event.sessionId !== id) || progressRefreshing.current || refreshing.current) return;
+    progressRefreshing.current = true;
+    const selection = selectionRequest.current, taskSelection = taskRequest.current;
+    const taskId = selectedTask.current;
+    const observed = book.current.snapshot(id);
+    try {
+      await Promise.all([
+        api.read("session", { id }).then((value) => {
+          if (mounted.current && selectionRequest.current === selection && value.id === selected.current) {
+            setSession(rememberView(value));
+            reconcileEditor(id, value, observed);
+          }
+        }),
+        taskId && (!event?.taskId || event.taskId === taskId) && api.read("task", { id: taskId }).then((value) => {
+          if (mounted.current && selectionRequest.current === selection && taskRequest.current === taskSelection) {
+            setTask(value);
+            rememberTask(value);
+          }
+        }),
+      ]);
+    } catch { /* transient; next full refresh recovers */ }
+    finally { progressRefreshing.current = false; }
+  }, [api, rememberTask]);
+  const connectionRef = useRef(connection); connectionRef.current = connection;
 
   useEffect(() => {
     mounted.current = true;
@@ -571,29 +606,47 @@ export function useGuiWorkspace(api) {
             storePending(null);
             setPendingStatus("已通过保存记录确认上次提交。");
             await flushDraft(p.sessionId);
-            if (selected.current === p.sessionId) await selectTask(found.taskId, p.sessionId);
+            if (selected.current === p.sessionId && loadTaskOnOpen) await selectTask(found.taskId, p.sessionId);
           } else setPendingStatus("尚未找到这次提交的已保存记录，结果未知。不会自动重发。");
         }
       } catch (e) { if (!cancelled && initialSelection === selectionRequest.current) setError(e.message); }
       finally { if (!cancelled) setReady(true); }
     })();
-    const stop = api.subscribe(() => { if (!cancelled) refresh(); }, s => { if (!cancelled) setConnection(s); });
+    const stop = api.subscribe((event) => {
+      if (cancelled) return;
+      if (event?.scope === "progress") void refreshProgress(event);
+      else void refresh();
+    }, s => { if (!cancelled) { connectionRef.current = s; setConnection(s); } });
     const onFocus = () => {
       if (!cancelled) api.action("updates.check", {manual: false}).then(() => {
         if (!cancelled) refresh();
       }).catch(() => {});
     };
+    const onVisibility = () => {
+      if (!cancelled && !document.hidden) void refresh();
+    };
     window.addEventListener("focus", onFocus);
-    const timer = setInterval(refresh, 3000);
+    document.addEventListener("visibilitychange", onVisibility);
+    let pollTimer;
+    const schedulePoll = () => {
+      const interval = connectionRef.current === "connected" ? 15000 : 4000;
+      pollTimer = setTimeout(() => {
+        if (cancelled) return;
+        if (!document.hidden) void refresh();
+        schedulePoll();
+      }, interval);
+    };
+    schedulePoll();
     return () => {
       cancelled = true;
       mounted.current = false;
       stop();
-      clearInterval(timer);
+      clearTimeout(pollTimer);
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
       for (const t of draftTimers.current.values()) clearTimeout(t);
     };
-  }, [api, refresh]);
+  }, [api, refresh, refreshProgress]);
 
   async function queryCreation(id) {
     if(!(bootstrap.protocol?.guiInput>=2)){
@@ -1059,7 +1112,7 @@ export function useGuiWorkspace(api) {
       const now = book.current.snapshot(sessionId);
       if (selected.current === sessionId) {
         setDraftText(now.text);
-        await selectTask(result.taskId, sessionId);
+        if (loadTaskOnOpen) await selectTask(result.taskId, sessionId);
       }
       await saveDraft(now);
       await refresh();
@@ -1191,10 +1244,28 @@ export function useGuiWorkspace(api) {
     await refreshTeams().catch(e => setError("操作已保存，列表刷新失败：" + e.message));
     return result;
   }
-  async function acknowledgeNotes() {
-    await api.action("releaseNotes.ack", {version: bootstrap.version});
-    await refresh();
-  }
+  const acknowledgeNotes = async () => { await api.action("releaseNotes.ack", {version: bootstrap.version}); await refresh(); };
+  const latestCommands = useRef(null);
+  latestCommands.current = {
+    ...createApiCommands({ api, manageTeam, manageWorkspace, readBootstrap, acceptBootstrap, mounted }),
+    flushAllDrafts, querySessions, loadSessions, searchSessions, selectProject, selectWorkspace, openWorkspaceAttention, setSessionNavigation, closeSession, deleteSession,
+    queryWorkspaceCreation: async id => (await readWorkspaces()).find(row=>row.id===id),
+    clearNavigationNotice: () => setNavigationNotice(null), openSession, createSession, recoverCreation, transferHome, showHome, forkSession, setDraft, insertCommand, resolveDraft, submit, organizeContext, confirmWork, inspectFileContinuation, continueFileWork, recoverSubmission, abandonSubmission,
+    selectTask, changeSession, recoverThinkingSettings:options=>recoverThinkingSettings({sessionId:selected.current,...options}), recordView, refresh, cancelTask, acknowledgeNotes, setWorkRequest,setTurnOptions, refreshTeams,
+    getCapabilities,listSkills,chooseSkill,removeSkill,
+    addMaterials,removeMaterial,resumeMaterial,queryMaterial,previewMaterial,resolveImage,listProjectMaterials,previewProjectMaterial,importProjectMaterials,
+    selectTeam: ({sessionId, teamId}) => changeSession("session.team", {teamId}, sessionId),
+    renameSession: ({sessionId, title}) => changeSession("session.name", {title}, sessionId),
+    exportDraft,
+    setError,
+  };
+  const commands = useMemo(() => {
+    const stable = {};
+    for (const key of Object.keys(latestCommands.current)) {
+      stable[key] = (...args) => latestCommands.current[key](...args);
+    }
+    return stable;
+  }, []);
   return {
     state: {bootstrap, readingPosition, readingError, stopping:stopStatus && stopStatus.taskId === bootstrap.active?.taskId ? stopStatus : null, sessions, nextCursor, navigationQuery, currentProject, workspaceId, workspaceMatches, navigationLoading, navigationError, navigationNotice, selectedSessionId, session, task, tasksById, draft, workRequest:workChoices[homeEditorId(selectedSessionId)]?.request ?? null,turnOptions:workChoices[homeEditorId(selectedSessionId)]?.turnOptions??null, draftConflict:!!draftConflicts[homeEditorId(selectedSessionId)], pending,
       homeDraft, homeReady:ready&&!session&&!selectedSessionId&&workspaceId===null&&!navigationLoading&&bootstrap.protocol?.guiInput===inputVersion&&!bootstrap.homeDraftError,
@@ -1203,57 +1274,6 @@ export function useGuiWorkspace(api) {
       editorKey:selectedSessionId??homeDraft?.draftId??HOME,selectedSkill:/^\/skill:([^\s]+)/.exec(draft)?.[1]??null,
       thinkingSave:thinkingSaves[selectedSessionId]??null,
       pendingStatus, submitting, connection, ready, errors: error ? [error] : []},
-    commands: {flushAllDrafts, querySessions, loadSessions, searchSessions, selectProject, selectWorkspace, openWorkspaceAttention, setSessionNavigation, closeSession,
-      createWorkspace: args => manageWorkspace("workspace.create",{workspaceId:crypto.randomUUID(),...args},true),
-      deleteWorkspace: workspace => manageWorkspace("workspace.delete",{workspaceId:workspace.id,expectedRevision:workspace.revision}),
-      updateWorkspace: (workspace,change) => manageWorkspace("workspace.update",{workspaceId:workspace.id,expectedRevision:workspace.revision,change}),
-      bindWorkspace: (workspace,path) => manageWorkspace("workspace.rebind",{workspaceId:workspace.id,expectedRevision:workspace.revision,path,operationId:crypto.randomUUID()}),
-      queryWorkspaceRebind: args => api.action("workspace.rebind.query",args),
-      queryWorkspaceCreation: async id => (await readWorkspaces()).find(row=>row.id===id),
-      clearNavigationNotice: () => setNavigationNotice(null), openSession, createSession, recoverCreation, transferHome, showHome, forkSession, setDraft, insertCommand, resolveDraft, submit, organizeContext, confirmWork, inspectFileContinuation, continueFileWork, recoverSubmission, abandonSubmission,
-      selectTask, changeSession, recoverThinkingSettings:options=>recoverThinkingSettings({sessionId:selected.current,...options}), recordView, refresh, cancelTask, acknowledgeNotes, setWorkRequest,setTurnOptions, refreshTeams,
-      saveTeam: args => manageTeam("team.save", args),
-      removeTeam: args => manageTeam("team.remove", args),
-      saveProvider: args => manageTeam("provider.save", args),
-      inspectProviderMetadata: args => api.action("provider.inspectMetadata",args),
-      saveWorkSettings: args => manageTeam("settings.work", args),
-      getCapabilities,listSkills,chooseSkill,removeSkill,
-      addMaterials,removeMaterial,resumeMaterial,queryMaterial,previewMaterial,resolveImage,listProjectMaterials,previewProjectMaterial,importProjectMaterials,
-      startOAuth:providerId=>api.action("oauth.start",{providerId}),
-      getOAuth:operationId=>api.action("oauth.query",{operationId}),
-      respondOAuth:(operationId,promptId,value)=>api.action("oauth.respond",{operationId,promptId,value}),
-      cancelOAuth:operationId=>api.action("oauth.cancel",{operationId}),
-      openOAuth:async operationId=>{const {url}=await api.action("oauth.open",{operationId});window.open(url,"_blank","noopener,noreferrer");},
-      inspectExecution:args=>api.action("settings.inspectExecution",args),
-      saveLocalSkills:args=>manageTeam("settings.localSkills",args),
-      saveBuiltinSkills: async args => {
-        try{return await manageTeam('settings.builtinSkills',args);}
-        catch(error){if(!error.unknown)throw error;
-          const saved=await readBootstrap().catch(()=>null);
-          if(saved&&JSON.stringify([...(saved.builtinSkills?.disabled??[])].sort())===JSON.stringify([...args.builtinSkills.disabled].sort())){if(mounted.current)acceptBootstrap(saved);return saved.builtinSkills;}
-          throw error;
-        }
-      },
-      checkUpdates: () => manageTeam("updates.check", {}),
-      configureUpdates: args => manageTeam("updates.configure", args),
-      listPluginCommands: sessionId => api.action("extension.commands", {sessionId}),
-      runPluginCommand: (sessionId, name) => api.action("extension.command", {sessionId, input: "/" + name}),
-      reloadPlugins: sessionId => api.action("extension.reload", {sessionId}),
-      answerPlugin: (prompt, value, cancelled) => api.action("extension.respond", {sessionId: prompt.sessionId, promptId: prompt.id, value, cancelled}),
-      inspectProject: (path,purpose) => api.action("project.inspect", {path,purpose}),
-      browseProject: path => api.action("project.browse",{path}),
-      mkdirProject: args => api.action("project.mkdir",args),
-      readOutput: args => api.read("output", args),
-      readImage: args => api.image(args),
-      readSession: id => api.read("session",{id}),
-      selectTeam: ({sessionId, teamId}) => changeSession("session.team", {teamId}, sessionId),
-      renameSession: ({sessionId, title}) => changeSession("session.name", {title}, sessionId),
-      loadFiles: taskId => api.read("files",{id:taskId}),
-      readFile: (ref,options) => api.file(ref,options),
-      readFileDiff: ref => api.read("file-diff",ref),
-      downloadPatch: taskId => api.read("patch",{id:taskId}),
-      revealTask: taskId => api.action("task.reveal",{taskId}),
-      exportDraft,
-      setError},
+    commands,
   };
 }

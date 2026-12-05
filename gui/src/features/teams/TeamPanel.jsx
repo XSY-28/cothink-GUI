@@ -2,14 +2,8 @@ import React, {forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useR
 import {modelName,thinkingPreferenceView} from "../../view.js";
 import styles from "./TeamPanel.module.css";
 import { catalogModel, identity, matchesSearch, routeIssue } from "./ModelEditor.jsx";
-import {RosterAuthFields, RosterFields, newRoster} from "./RosterFields.jsx";
-// Compare normalized parameter values, not object key order.
-const rosterParameters = team => JSON.stringify([team.main,...team.secondary].map(r=>[r.provider,r.modelId,thinkingPreferenceView(r.thinkingLevel).level??r.thinkingLevel,r.maxOutputTokens ?? null]));
-const rosterText = team => `主：${modelName(team.main)}；副：${team.secondary.map(modelName).join("、")}`;
-function parameterText(ref) {
-  const preference=thinkingPreferenceView(ref.thinkingLevel);
-  return `${modelName(ref)} · 思考 ${preference.level??`无效（${String(ref.thinkingLevel)}）`} · ${ref.maxOutputTokens == null ? "未设输出额度" : ref.maxOutputTokens+" tokens"}`;
-}
+import {RosterAuthFields, RosterFields, newRoster, stripSeatKeys, withSeatKeys} from "./RosterFields.jsx";
+import {rosterParameters, rosterText, parameterText} from "./rosterText.js";
 export const TeamPanel = forwardRef(function TeamPanel({session, workspace, teams=[], models=[], providers=[], busy,
   onboarding, commands, onProviderSettings, onClose, onStart}, ref) {
   const [draft,setDraft]=useState(()=>onboarding && !teams.length ? newRoster("日常协作") : null);
@@ -22,11 +16,8 @@ export const TeamPanel = forwardRef(function TeamPanel({session, workspace, team
   const [unknown,setUnknown]=useState(null), [saved,setSaved]=useState(null);
   const [keys,setKeys]=useState({}), [authUnknown,setAuthUnknown]=useState([]);
   const operation=useRef(false), panel=useRef(null), editingFocus=useRef(null), focusRequest=useRef(null), focusMounted=useRef(false);
-  // Local controls can disappear or become disabled during a transition. Keep
-  // keyboard events inside the modal without changing its shared focus trap.
   useLayoutEffect(()=>{
-    // The carrier captures the opener before choosing initial focus. Do not
-    // preempt that mount-time capture with this feature's transition recovery.
+    // Skip the mount-time pass: the modal carrier captures the opener first.
     if(!focusMounted.current){focusMounted.current=true;return;}
     const root=panel.current;if(!root)return;
     const requested=focusRequest.current;focusRequest.current=null;
@@ -38,7 +29,7 @@ export const TeamPanel = forwardRef(function TeamPanel({session, workspace, team
     for(const candidate of [target,field,root]){
       if(usable(candidate)){candidate.focus();if(document.activeElement===candidate)break;}
     }
-  });
+  }, [draft, menu, deleting, leave, pending, search, teams.length]);
   const dirty=!!draft && JSON.stringify(draft)!==baseline;
   const hasKeys=Object.values(keys).some(Boolean);
   const sessionId=session?.id, current=session?.team;
@@ -60,8 +51,9 @@ export const TeamPanel = forwardRef(function TeamPanel({session, workspace, team
     return()=>window.removeEventListener("beforeunload",prevent);
   },[dirty,unknown,hasKeys]);
   function home(){focusRequest.current='[aria-label="搜索阵容"]';setMenu(null);setDraft(null);setUnknown(null);setDeleting(null);setKeys({});setChosenId(null);setError("");}
-  function begin(source){requestLeave(()=>{
-    const value=source ? {name:"",main:structuredClone(source.main),secondary:structuredClone(source.secondary)}
+  function begin(source, { edit = false } = {}){requestLeave(()=>{
+    const value=source
+      ? { ...(edit && source.id ? { id: source.id } : {}), name: edit ? source.name : "", main: structuredClone(source.main), secondary: withSeatKeys(structuredClone(source.secondary)) }
       : newRoster();
     focusRequest.current='[aria-label="新阵容名称"]';setMenu(null);setDraft(value);setBaseline(JSON.stringify(value));setUnknown(null);setSaved(null);setDeleting(null);setError("");setNotice("");setKeys({});
   });}
@@ -135,19 +127,20 @@ export const TeamPanel = forwardRef(function TeamPanel({session, workspace, team
     if (workspace.defaultRosterId === team.id || await saveDefault(team,workspace)) onStart();
   }
   async function save(use) {
-    const value=structuredClone(draft);
+    const value = stripSeatKeys(draft);
     const refs=[value.main,...value.secondary];
     if(refs.some(r=>!r.provider || !r.modelId) || !value.secondary.length)throw Error("请选择主模型及至少一个副模型。");
     if(new Set(refs.map(identity)).size!==refs.length)throw Error("同一个模型不能重复占据席位。");
+    const updating = !!value.id && typeof commands.updateTeam === "function";
     let team;
-    try { team=await commands.saveTeam(value); }
+    try { team = updating ? await commands.updateTeam(value) : await commands.saveTeam(value); }
     catch(e){if(e.unknown){setUnknown(value);setNotice("保存结果未知。编辑内容保留，只读取阵容列表核对，不会自动再次创建。");await commands.refreshTeams().catch(()=>{});}throw e;}
     setSaved(team);setDraft(null);setUnknown(null);setKeys({});
-    setNotice(`已保存「${team.name}」；当前对话尚未切换。`);
+    setNotice(updating ? `已更新「${team.name}」；已有对话快照保持不变。` : `已保存「${team.name}」；当前对话尚未切换。`);
     if(onboarding) {
       setChosenId(team.id);
       await startConversation(team);
-    } else if(use && writable) await select(team,`已保存「${team.name}」。`);
+    } else if(use && writable) await select(team, `${updating ? "已更新" : "已保存"}「${team.name}」。`);
   }
   async function refreshUnknown(){
     const fresh=await commands.refreshTeams();
@@ -213,7 +206,7 @@ export const TeamPanel = forwardRef(function TeamPanel({session, workspace, team
       <button type="button" disabled={pending} onClick={()=>requestLeave(onProviderSettings)}>打开模型与认证设置</button>}
     {workspace && !onboarding && <p className="field-note">此 Team 的新对话默认阵容：{defaultRoster?.name || (workspace.defaultRosterId ? "原阵容已删除，请为新对话选择" : "尚未设置")}</p>}
     {busy && <p className="field-note">任务进行中，阵容暂只读；结束或停止后可修改。草稿不会排队。</p>}
-    {!writable && <p className="field-note">当前没有可编辑的对话，无法切换当前阵容或删除保存的阵容。</p>}
+    {!writable && <p className="field-note">当前没有可编辑的对话，无法切换当前对话阵容；仍可新建、编辑或删除未使用的全局阵容。</p>}
     {current && !onboarding && <details className={styles.thinking}>
       <summary>对话参数 · 思考 {actualThinking}</summary>
       <p>本对话所有模型统一采用思考档位：<strong>{actualThinking}</strong>。</p>
@@ -241,7 +234,7 @@ export const TeamPanel = forwardRef(function TeamPanel({session, workspace, team
         </section>}
         {onboarding ? onboardingActions : <div className={styles.actions}>
           <button type="button" disabled={pending} onClick={()=>requestLeave(home)}>取消编辑</button>
-          <button type="submit" className="secondary" disabled={disabled || !!unknown}>仅保存新阵容</button>
+          <button type="submit" className="secondary" disabled={disabled || !!unknown}>{draft.id ? "保存修改" : "仅保存新阵容"}</button>
           <button type="button" className="primary" disabled={disabled || !!unknown || !writable}
             onClick={e=>{if(e.currentTarget.form.reportValidity())run(()=>save(true));}}>保存并使用</button>
         </div>}
@@ -256,7 +249,7 @@ export const TeamPanel = forwardRef(function TeamPanel({session, workspace, team
         const differsFromCurrent=selected && rosterParameters(team)!==rosterParameters(current);
         const mainIssue=routeIssue(team.main,models,providers);
         const issue=mainIssue || team.secondary.map(ref=>routeIssue(ref,models,providers)).find(Boolean);
-        const reason=selected ? "当前对话正在使用，请先切换" : teams.length<=1 ? "至少保留一个阵容" : !writable ? "当前对话不可管理" : "";
+        const reason=selected ? "当前对话正在使用，请先切换" : teams.length<=1 ? "至少保留一个阵容" : "";
         const isOpen=menu===team.id;
         const isDefault=workspace?.defaultRosterId===team.id;
         return <div className={`${styles.card} ${(onboarding ? chosenId===team.id : selected) ? styles.selected : ""}`} key={team.id}>
@@ -284,15 +277,16 @@ export const TeamPanel = forwardRef(function TeamPanel({session, workspace, team
             </>}
             {workspace && <button type="button" disabled={disabled || !canSetDefault || isDefault || !!issue}
               aria-label={`将 ${team.name} 设为此 Team 默认`} onClick={()=>run(()=>saveDefault(team,workspace))}>设为此 Team 默认</button>}
+            {typeof commands.updateTeam === "function" && <button type="button" disabled={disabled} aria-label={`编辑 ${team.name}`} onClick={()=>begin(team, { edit: true })}>编辑</button>}
             <button type="button" disabled={disabled} aria-label={`调整 ${team.name}`} onClick={()=>begin(team)}>调整另存</button>
             <button type="button" disabled={disabled || !!reason} title={reason} aria-label={`删除 ${team.name}`}
               onClick={()=>{focusRequest.current="[data-team-cancel-delete]";setDeleting(team);}}>删除</button>
             {reason && <p className="field-note">{reason}{selected && teams.length<=1 ? "；至少保留一个阵容" : ""}。</p>}
             {deleting?.id===team.id && <div className={styles.confirm} role="alert"><p>删除已保存的「{deleting.name}」？模型、认证和已有对话快照保留。</p>
               <button type="button" data-team-cancel-delete disabled={pending} onClick={()=>{focusRequest.current=panel.current.querySelector('[aria-expanded="true"][data-roster-actions]');setDeleting(null);}}>取消删除</button>
-              <button type="button" disabled={disabled || deleting.id===current?.id || teams.length<=1 || !writable} onClick={()=>run(async()=>{
+              <button type="button" disabled={disabled || deleting.id===current?.id || teams.length<=1} onClick={()=>run(async()=>{
                 const target=deleting;setDeleting(null);setMenu(null);
-                try{await commands.removeTeam({sessionId,teamId:target.id});setNotice(`已删除「${target.name}」，历史快照保留。`);}
+                try{await commands.removeTeam(sessionId ? {sessionId,teamId:target.id} : {teamId:target.id});setNotice(`已删除「${target.name}」，历史快照保留。`);}
                 catch(e){if(e.unknown){await commands.refreshTeams();setNotice("删除结果未知，已读取当前列表；不会自动再次删除。");}throw e;}
               })}>确认删除</button></div>}
           </div>}

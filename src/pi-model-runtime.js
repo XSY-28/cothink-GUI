@@ -100,7 +100,10 @@ export async function inspectProviderMetadata({home,providerId,signal}) {
       if (value===null) headers.delete(key);else if(value!==undefined) headers.set(key,value);
     }
     headers.set("accept","application/json");
-    base.pathname=base.pathname.replace(/\/+$/,"")+"/models";
+    const trimmedPath=base.pathname.replace(/\/+$/,"");
+    base.pathname=anthropic && !trimmedPath.endsWith("/v1") && !trimmedPath.endsWith("/models")
+      ? trimmedPath+"/v1/models"
+      : trimmedPath+"/models";
     // Redirects are never followed, including same-origin redirects; credentials stay on this one URL.
     const response=await fetch(base,{method:"GET",headers,redirect:"manual",signal:requestSignal});
     if (!response.ok) {await response.body?.cancel();return {...result,message:"能力查询失败或地址发生重定向；保留本地配置。"};}
@@ -118,8 +121,10 @@ export async function inspectProviderMetadata({home,providerId,signal}) {
       const entries=body.data.filter(item=>item?.id===row.modelId);
       if (entries.length!==1) continue;
       const item=entries[0];
-      for (const [remote,local] of [["context_window","contextWindow"],["max_output_tokens","maxTokens"]])
-        if (Number.isSafeInteger(item[remote]) && item[remote]>0) row.reported[local]=item[remote];
+      const reportedContext = item.context_window ?? item.top_provider?.context_length ?? item.context_length;
+      if (Number.isSafeInteger(reportedContext) && reportedContext > 0) row.reported.contextWindow = reportedContext;
+      const reportedMaxTokens = item.max_output_tokens ?? item.top_provider?.max_completion_tokens ?? item.max_completion_tokens;
+      if (Number.isSafeInteger(reportedMaxTokens) && reportedMaxTokens > 0) row.reported.maxTokens = reportedMaxTokens;
       if (Array.isArray(item.input_modalities) && item.input_modalities.length &&
           item.input_modalities.every(value=>["text","image"].includes(value))) row.reported.input=[...new Set(item.input_modalities)];
     }
@@ -157,7 +162,7 @@ export async function projectModelFacts(runtime, ref) {
     unavailableCode = "MODEL_UNAVAILABLE";
   }
   if (!unavailableReason && auth !== "configured") {
-    unavailableReason = `服务商 ${ref.provider} 缺少凭据，请 /login。`;
+    unavailableReason = `服务商 ${ref.provider} 缺少凭据，请在设置中配置认证或登录。`;
     unavailableCode = "MODEL_UNAVAILABLE";
   }
   if (!unavailableReason && !thinkingLevels.includes(thinkingLevel)) {

@@ -36,6 +36,14 @@ export function bindDrawerKeys(node, modal, onClose) {
   return () => node.removeEventListener("keydown", key);
 }
 
+const validThemes = ["light", "dark", "system"];
+export function resolveEffectiveTheme(theme) {
+  if (theme === "system") {
+    return globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+  }
+  return theme === "dark" ? "dark" : "light";
+}
+
 // Only disposable presentation choices belong here. Host records never enter storage.
 export function readDisplayPreferences(storage, fallbackTheme = "light") {
   let value;
@@ -43,12 +51,12 @@ export function readDisplayPreferences(storage, fallbackTheme = "light") {
     const raw = storage.getItem("cothink.display");
     if (raw === null) {
       const legacyTheme = storage.getItem("cothink.theme");
-      if (["light","dark"].includes(legacyTheme)) fallbackTheme = legacyTheme;
+      if (validThemes.includes(legacyTheme)) fallbackTheme = legacyTheme;
     }
     value = JSON.parse(raw);
   } catch {}
   if (value?.schemaVersion !== 1) return {...initialView, theme:fallbackTheme};
-  return {...initialView, theme:["light","dark"].includes(value.theme) ? value.theme : fallbackTheme};
+  return {...initialView, theme:validThemes.includes(value.theme) ? value.theme : fallbackTheme};
 }
 export function saveDisplayPreferences(storage, view) {
   try { storage.setItem("cothink.display", JSON.stringify({schemaVersion:1,theme:view.theme})); } catch {}
@@ -61,7 +69,7 @@ export function useDisplayTheme(theme, dispatch, notify) {
     if (!native) return;
     let current = true;
     void desktop.readTheme().then(saved => {
-      if (current && !choice.current && ["light","dark"].includes(saved))
+      if (current && !choice.current && validThemes.includes(saved))
         dispatch({type:"theme",theme:saved});
     }).catch(() => {
       if (current && !choice.current) notify("无法读取桌面界面主题。");
@@ -69,8 +77,15 @@ export function useDisplayTheme(theme, dispatch, notify) {
     return () => { current = false; };
   }, [desktop,native,dispatch,notify]);
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
+    const apply = () => {
+      document.documentElement.dataset.theme = resolveEffectiveTheme(theme);
+    };
+    apply();
     if (!native) saveDisplayPreferences(localStorage,{theme});
+    if (theme !== "system" || typeof globalThis.matchMedia !== "function") return;
+    const media = globalThis.matchMedia("(prefers-color-scheme: dark)");
+    media.addEventListener?.("change", apply);
+    return () => media.removeEventListener?.("change", apply);
   }, [native,theme]);
   return next => {
     const request = ++choice.current;
@@ -82,7 +97,7 @@ export function useDisplayTheme(theme, dispatch, notify) {
 }
 export function workspaceViewReducer(state, action) {
   switch (action.type) {
-    case "theme": return {...state, theme:action.theme === "dark" ? "dark" : "light"};
+    case "theme": return {...state, theme:validThemes.includes(action.theme) ? action.theme : "light"};
     case "overlay": return {...state, overlay: action.overlay, navigation: {...state.navigation, mobileOpen: false}};
     case "navigation": return {...state, navigation: {...state.navigation, ...action.change}};
     case "session": return {...state, navigation: {...state.navigation, mobileOpen: false}};

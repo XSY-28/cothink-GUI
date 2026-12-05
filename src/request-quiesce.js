@@ -31,7 +31,7 @@ async function waitForReceipts(task,call,{timeoutMs=120000,pollMs=100}={}) {
     const pending=entries.filter(x=>!terminal.has(liveRequest(root,x).status));
     if(!pending.length){record.status='settled';break;}
     if(Date.now()>=deadline){record.status='timed_out';break;}
-    await new Promise(resolve=>setTimeout(resolve,Math.min(pollMs,Math.max(1,deadline-Date.now()))));
+    await new Promise(resolve=>{const t=setTimeout(resolve,Math.min(pollMs,Math.max(1,deadline-Date.now())));t?.unref?.();});
    }
    if(record.status==='waiting')record.status='cancelled';
    record.endedAt=new Date().toISOString();root.save();

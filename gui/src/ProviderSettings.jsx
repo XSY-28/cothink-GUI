@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect } from "react";
 import styles from "./Settings.module.css";
 
-export function ProviderSettings({ boot, commands, onSave }) {
+export function ProviderSettings({ boot, commands, onSave, onRemove }) {
   const [custom, setCustom] = useState(false),
     [providerId, setProviderId] = useState(""),
-    [key, setKey] = useState("");
+    [key, setKey] = useState(""),
+    [confirmRemove, setConfirmRemove] = useState(false);
   const [config, setConfig] = useState({
     baseUrl: "",
     api: "openai-completions",
@@ -12,9 +13,12 @@ export function ProviderSettings({ boot, commands, onSave }) {
     name: "",
     contextWindow: "",
     maxTokens: "",
+    reasoning: true,
+    supportsImage: false,
   });
   const set = (k, value) => setConfig({ ...config, [k]: value });
   const provider = boot.providers.find((p) => p.id === providerId);
+  useEffect(() => { setConfirmRemove(false); }, [providerId, custom]);
   return (
     <>
       <p>
@@ -31,6 +35,8 @@ export function ProviderSettings({ boot, commands, onSave }) {
               baseUrl: config.baseUrl,
               api: config.api,
               modelId: config.modelId,
+              reasoning: config.reasoning,
+              input: config.supportsImage ? ["text", "image"] : ["text"],
               ...(config.name ? { name: config.name } : {}),
               ...(config.contextWindow
                 ? { contextWindow: Number(config.contextWindow) }
@@ -108,7 +114,8 @@ export function ProviderSettings({ boot, commands, onSave }) {
                   value={config.api}
                   onChange={(e) => set("api", e.target.value)}
                 >
-                  <option value="openai-completions">OpenAI compatible</option>
+                  <option value="openai-completions">OpenAI compatible (Chat Completions)</option>
+                  <option value="openai-responses">OpenAI compatible (Responses)</option>
                   <option value="anthropic-messages">Anthropic messages</option>
                 </select>
               </label>
@@ -147,6 +154,22 @@ export function ProviderSettings({ boot, commands, onSave }) {
                 />
               </label>
             </div>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={config.reasoning}
+                onChange={(e) => set("reasoning", e.target.checked)}
+              />
+              支持思考档位（reasoning，CoThink 统一会话需开启）
+            </label>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={config.supportsImage}
+                onChange={(e) => set("supportsImage", e.target.checked)}
+              />
+              支持图片输入（多模态）
+            </label>
           </>
         )}
         {!custom && provider && (
@@ -167,6 +190,29 @@ export function ProviderSettings({ boot, commands, onSave }) {
           <p className="field-note">保存后清空输入框。远端权限在实际调用时验证。</p>
         </>}
       </form>
+      {!custom && provider && provider.configured && onRemove && (
+        <section className={styles.settingSection} aria-label="移除认证">
+          {!confirmRemove ? (
+            <button type="button" className="danger" onClick={() => setConfirmRemove(true)}>
+              清除本地认证
+            </button>
+          ) : (
+            <div className="inline-actions" role="alert">
+              <span>确定清除 {provider.name} 的本地保存凭据？</span>
+              <button type="button" onClick={() => setConfirmRemove(false)}>取消</button>
+              <button type="button" className="danger" onClick={() => {
+                setConfirmRemove(false);
+                onRemove({ providerId: provider.id, deleteCustom: false });
+              }}>确认清除</button>
+              <button type="button" className="danger" onClick={() => {
+                setConfirmRemove(false);
+                onRemove({ providerId: provider.id, deleteCustom: true });
+                setProviderId("");
+              }}>同时删除自定义配置</button>
+            </div>
+          )}
+        </section>
+      )}
       {!custom && provider && commands?.inspectProviderMetadata &&
         <ProviderMetadata key={provider.id} provider={provider} commands={commands} onSave={onSave} />}
       {!custom && provider?.oauth && commands?.startOAuth &&

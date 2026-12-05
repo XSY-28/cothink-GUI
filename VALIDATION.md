@@ -1,3 +1,13 @@
+## 2026-12-06 · 本地收官完善（`final-polish` 分支，未打包安装）
+
+在隔离工作树 `/Users/xubibi/.gemini/antigravity/scratch/cothink-GUI`（分支 `final-polish`）完成跨前端、桌面壳、后端控制器与核心运行时的收官完善。
+
+- **前端构建**：`npm run build:gui`（Vite 8.3.5 + Rolldown）通过（105 ms），拆分为 `vendor-react`（218.7 kB）、`vendor-markdown`（140.7 kB）、`vendor-katex`（288.3 kB）与主包 `index`（288.0 kB），零单包超限告警。
+- **GUI、Playwright 视觉与桌面宿主回归**：32 个测试文件（含 `gui-view`、`gui-components*`、`gui-history*`、`gui-materials*`、`gui-server*`、`gui-workspace-state`、`gui-settings-repair`、`gui-turn-options`、`gui-reply-preview`、`gui-team-deletion`、`gui-avatar-visual`、`gui-navigation-visual`、`gui-draft-recovery-visual`、`gui-materials-visual`、`gui-team-creation-visual`、`gui-thinking-visual`、`desktop-host`、`gui-package`、`ci-candidate` 与新增 `final-polish-regressions`）在无代理本地回环下 **264/264 全部通过，0 失败**（36.7 秒）。
+- **核心后端与运行时回归**：44 个核心测试文件（`native-background`、`model-metadata`、`pi-*` 非容器项、`versioning-contract`、`clipboard`、`final-display`、`project-review-identity`、`request-quiesce`、`settled-request-facts`、`builtin-skills`、`context-management*` 等）中 **406 项通过**、4 项 Windows 平台条件跳过；其余 7 项失败均为本机未运行 Docker daemon（`DOCKER_UNAVAILABLE` / 离线视觉浏览器镜像检查）。
+- **文档一致性检查**：`doc-maintenance.mjs check` 全量通过（`PASS check (worktree, full)`），字符预算与内部链接均满足 `.doc-maintenance.json`。
+- **未验证边界**：本机未启动 Docker，因此未运行容器内执行/视觉镜像用例及 `packages/agent-sync` 容器测试；未调用真实线上付费模型 API；未执行 `pack:desktop` / `pack:npm` 打包、本机应用覆盖安装或远端 GitHub/npm 推送。
+
 ## 2026-11-21 · 0.8.14-desktop.37 删除项目 Team
 
 在 macOS 的 Electron 候选和 Windows 11 ARM 虚拟机的 Electron 窗口中，右键项目头像并确认删除，退出进程后重启。搜索和侧栏都已移除目标，其他 Team 与原项目文件保留。Windows 分别使用 ARM64 原生和 x64 模拟运行时。窄窗口先从顶部打开侧栏。此前直接寻找已折叠的侧栏导致测试超时，改从可见入口复验后通过。

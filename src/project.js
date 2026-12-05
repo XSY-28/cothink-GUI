@@ -1069,11 +1069,7 @@ export async function runProjectCommand({
     const receipt = host.read().commands[command.id];
     if (receipt?.error) throw Error(receipt.error);
     if (action === "start") host.runRequested = true;
-    timer = setInterval(() => {
-      void host.drain().catch((e) => {
-        for (const live of host.live.values()) live.controller.abort(e);
-      });
-    }, 40);
+    if(!unified){timer=setInterval(()=>{void host.drain().catch(e=>{for(const live of host.live.values())live.controller.abort(e);});},40);timer.unref?.();}
     do {
       if (host.runRequested && host.read().status !== "completed") {
         host.runRequested = false;

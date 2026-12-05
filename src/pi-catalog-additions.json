@@ -329,7 +329,8 @@
       "contextWindow": 1050000,
       "maxTokens": 128000,
       "thinkingLevelMap": {
-        "xhigh": "xhigh"
+        "xhigh": "xhigh",
+        "max": "max"
       },
       "inputLimits": {
         "images": {
@@ -375,7 +376,8 @@
       "contextWindow": 1050000,
       "maxTokens": 128000,
       "thinkingLevelMap": {
-        "xhigh": "xhigh"
+        "xhigh": "xhigh",
+        "max": "max"
       },
       "inputLimits": {
         "images": {

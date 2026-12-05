@@ -12,14 +12,23 @@ const allAssignments = (state) => Object.values(state.staffAssignments ?? {});
 
 // The request model alone is only a routing selector. Require the provider's own
 // response and an identifiable direct route. Opaque aliases remain diagnostic.
+const openaiFamily = /^(?:gpt-(?:4o|[4-6](?:\.\d+)?)(?:-(?:mini|nano|turbo|pro|sol|astra|luna|terra|codex))?|o[134](?:-(?:mini|pro))?)$/;
 const directModelFamilies = {
-  "api.openai.com":
-    /^(?:gpt-(?:4o|[4-6](?:\.\d+)?)(?:-(?:mini|nano|turbo|pro|sol|astra|luna|terra|codex))?|o[134](?:-(?:mini|pro))?)$/,
-  "api.anthropic.com": /^claude-(?:opus|sonnet|haiku)-\d(?:-\d)?$/,
+  "api.openai.com": openaiFamily,
+  "chatgpt.com": openaiFamily,
+  "api.anthropic.com": /^claude-(?:opus|sonnet|haiku|fable)-\d(?:-\d)?$/,
   "api.deepseek.com": /^deepseek-(?:flash|v\d(?:\.\d+)?-(?:flash|pro)(?:-1017)?)$/,
   "api.moonshot.cn": /^kimi-k\d(?:\.\d+)?(?:-pro)?$/,
   "api.moonshot.ai": /^kimi-k\d(?:\.\d+)?(?:-pro)?$/,
 };
+export function parseJsonVerdict(text) {
+  if (typeof text !== "string") return null;
+  let candidate = text.trim();
+  const fenced = candidate.match(/^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i);
+  if (fenced) candidate = fenced[1].trim();
+  try { return JSON.parse(candidate); }
+  catch { return null; }
+}
 export function reviewFamily(id) {
   if (typeof id !== "string" || !id) return null;
   // A datestamped snapshot and its floating selector can resolve to one model.
@@ -32,7 +41,7 @@ export function reviewFamily(id) {
     return "deepseek-flash";
   return canonical(id)
     .replace(/-(?:20\d\d-\d\d-\d\d|20\d{6})$/, "")
-    .replace(/^(claude-(?:opus|sonnet|haiku)-\d)\.(\d)$/, "$1-$2")
+    .replace(/^(claude-(?:opus|sonnet|haiku|fable)-\d)\.(\d)$/, "$1-$2")
     .replace(/^(gpt-\d)\.0(?=-|$)/, "$1");
 }
 export function observedIdentity(call) {
@@ -310,12 +319,7 @@ export async function completeProjectReview(host, member, task, v) {
     call.actualModel?.provider + "/" + call.actualModel?.modelId !== a.model
   )
     reject("Missing completed candidate-bound reviewer request.");
-  let verdict;
-  try {
-    verdict = JSON.parse(call.text);
-  } catch {
-    return;
-  }
+  const verdict = parseJsonVerdict(call.text);
   if (
     !["pass", "uncertain", "reject"].includes(verdict?.verdict) ||
     typeof verdict.observation !== "string" ||

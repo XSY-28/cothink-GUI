@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { privateDirectory, writePrivateBytes } from "./storage.js";
 import { git, gitTreeRecords } from "../packages/agent-sync/src/git.js";
 import { inScope, validProjectPath } from "./versioning.js";
-import { materialType } from "./gui-material-types.js";
+import { materialType, parseImageDimensions } from "./gui-material-types.js";
 
 export const GUI_MATERIAL_CAPABILITIES = Object.freeze({
   mediaTypes: Object.freeze(["text/plain", "text/markdown", "image/png", "image/jpeg", "image/webp"]),
@@ -106,64 +106,6 @@ function load(path, maxBytes) {
   }
 }
 
-const pngMagic = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-function checkPixels(width, height) {
-  if (!width || !height) throw format();
-  if (width * height > limits.maxImagePixels) throw tooLarge();
-  return [width, height];
-}
-function pngSize(bytes) {
-  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(pngMagic) ||
-      bytes.readUInt32BE(8) !== 13 || bytes.toString("ascii", 12, 16) !== "IHDR") throw format();
-  return checkPixels(bytes.readUInt32BE(16), bytes.readUInt32BE(20));
-}
-
-const jpegSof = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
-function jpegSize(bytes) {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw format();
-  let offset = 2;
-  while (offset + 3 < bytes.length && bytes[offset++] === 0xff) {
-    while (bytes[offset] === 0xff) offset++;
-    const marker = bytes[offset++];
-    if (marker === 0xda || marker === 0xd9 || offset + 2 > bytes.length) break;
-    const size = bytes.readUInt16BE(offset);
-    if (size < 2 || offset + size > bytes.length) break;
-    if (jpegSof.has(marker) && size >= 8)
-      return checkPixels(bytes.readUInt16BE(offset + 5), bytes.readUInt16BE(offset + 3));
-    offset += size;
-  }
-  throw format();
-}
-
-function webpSize(bytes) {
-  if (bytes.length < 20 || bytes.toString("ascii", 0, 4) !== "RIFF" ||
-      bytes.toString("ascii", 8, 12) !== "WEBP" || bytes.readUInt32LE(4) !== bytes.length - 8) throw format();
-  let canvas, frame;
-  for (let offset = 12; offset < bytes.length;) {
-    if (offset + 8 > bytes.length) throw format();
-    const type = bytes.toString("ascii", offset, offset + 4);
-    const size = bytes.readUInt32LE(offset + 4);
-    const start = offset + 8;
-    const next = start + size + (size % 2);
-    if (next > bytes.length) throw format();
-    if (type === "VP8X") {
-      if (size !== 10 || offset !== 12 || (bytes[start] & 2)) throw format();
-      canvas = checkPixels(1 + bytes.readUIntLE(start + 4, 3), 1 + bytes.readUIntLE(start + 7, 3));
-    } else if (type === "VP8L") {
-      if (frame || size < 5 || bytes[start] !== 0x2f) throw format();
-      const bits = bytes.readUInt32LE(start + 1);
-      frame = checkPixels(1 + (bits & 0x3fff), 1 + ((bits >>> 14) & 0x3fff));
-    } else if (type === "VP8 ") {
-      if (frame || size < 10 || (bytes[start] & 1) || !bytes.subarray(start + 3, start + 6).equals(Buffer.from([0x9d, 1, 0x2a]))) throw format();
-      frame = checkPixels(bytes.readUInt16LE(start + 6) & 0x3fff, bytes.readUInt16LE(start + 8) & 0x3fff);
-    } else if (type === "ANIM" || type === "ANMF") throw format();
-    offset = next;
-  }
-  if (!frame || (canvas && (canvas[0] !== frame[0] || canvas[1] !== frame[1]))) throw format();
-  return frame;
-}
-
-const imageSize = { "image/png": pngSize, "image/jpeg": jpegSize, "image/webp": webpSize };
 async function validateContent(bytes, mediaType) {
   if (!mediaType.startsWith("image/")) {
     try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
@@ -172,7 +114,9 @@ async function validateContent(bytes, mediaType) {
   }
   // Reject dimensions before allocating a decoded image. Pi's existing
   // decoder then verifies the actual payload; the original bytes stay intact.
-  const [width, height] = imageSize[mediaType](bytes);
+  const [width, height] = parseImageDimensions(bytes, mediaType, {
+    maxImagePixels: limits.maxImagePixels, onFormat: format, onTooLarge: tooLarge,
+  });
   const { resizeImage } = await import("@earendil-works/pi-coding-agent");
   const decoded = await resizeImage(bytes, mediaType, {
     maxWidth: Math.max(width, height), maxHeight: Math.max(width, height),
@@ -237,32 +181,56 @@ export function createGuiMaterialStore(home) {
       throw corrupt();
     return manifest;
   }
-  function lookupObject(ownerId, id) {
+  const objectCache = new Map();
+  const fileStamp = (path) => {
+    try {
+      const s = lstatSync(path);
+      return s.isFile() ? `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}` : null;
+    } catch { return null; }
+  };
+  function lookupObject(ownerId, id, { manifestOnly = false } = {}) {
     checkId(ownerId);
-    const entry = load(objectPath(id), metadataBytes + limits.imageBytes);
+    const path = objectPath(id);
+    if (manifestOnly) {
+      const stamp = fileStamp(path);
+      const cached = stamp ? objectCache.get(id) : null;
+      if (cached && cached.stamp === stamp && cached.manifest.ownerId === ownerId) {
+        return { manifest: cached.manifest, bytes: null };
+      }
+    }
+    const entry = load(path, metadataBytes + limits.imageBytes);
     if (!entry || entry.manifest.ownerId !== ownerId) return null;
     const { manifest, bytes } = entry;
     if (manifest.id !== id || !["ready", "cancelled"].includes(manifest.status)) throw corrupt();
     if (manifest.status === "cancelled" ? bytes.length : bytes.length !== manifest.byteLength || digest(bytes) !== manifest.sha256)
       throw corrupt();
+    const stamp = fileStamp(path);
+    if (stamp) {
+      objectCache.set(id, { stamp, manifest });
+      if (objectCache.size > 512) objectCache.delete(objectCache.keys().next().value);
+    }
     return entry;
   }
-  function outcome(intent) {
-    const manifest = lookupObject(intent.ownerId, intent.id)?.manifest;
+  function outcome(intent, { skipSync = false } = {}) {
+    const manifest = lookupObject(intent.ownerId, intent.id, { manifestOnly: skipSync })?.manifest;
     if (!manifest) return intent;
     if (!matches(intent, manifest)) throw corrupt();
-    // A previous process may have linked the immutable outcome and lost its
-    // acknowledgement before flushing the directory.
-    try { syncDirectory(objects); }
-    catch (error) { throw problem("MATERIAL_UNKNOWN", "无法确认材料已持久化，请查询原上传 ID。", error); }
+    if (!skipSync) {
+      // A previous process may have linked the immutable outcome and lost its
+      // acknowledgement before flushing the directory.
+      try { syncDirectory(objects); }
+      catch (error) { throw problem("MATERIAL_UNKNOWN", "无法确认材料已持久化，请查询原上传 ID。", error); }
+    }
     return manifest;
   }
-  function query(key) {
+  function query(key, { skipSync = false } = {}) {
     const intent = lookupIntent(key);
     if (!intent) return null;
-    try { syncDirectory(ownerPath(intent.ownerId)); }
-    catch (error) { throw problem("MATERIAL_UNKNOWN", "无法确认上传意图已持久化，请查询原上传 ID。", error); }
-    return outcome(intent);
+    if (!skipSync) {
+      try { syncDirectory(ownerPath(intent.ownerId)); }
+      catch (error) { throw problem("MATERIAL_UNKNOWN", "无法确认上传意图已持久化，请查询原上传 ID。", error); }
+    }
+    return outcome(intent, { skipSync });
   }
   function begin(input) {
     const descriptor = describe(input);
@@ -292,7 +260,7 @@ export function createGuiMaterialStore(home) {
     }
     return names.filter((name) => name.endsWith(".json") && isId(name.slice(0, -5))).sort()
       .map((name) => {
-        const key={ownerId,uploadId:name.slice(0,-5)},receipt=query(key);
+        const key={ownerId,uploadId:name.slice(0,-5)},receipt=query(key,{skipSync:true});
         if(receipt?.status!=="ready")return receipt;
         const ack=load(acknowledgedPath(key),metadataBytes);
         if(ack&&(!matches(ack.manifest,receipt)||ack.manifest.id!==receipt.id))throw corrupt();
@@ -383,7 +351,9 @@ export async function listGuiProjectMaterials(source,{path=source.scope,cursor}=
       if(!permittedMaterialPath(rel,source))return [];
       if(entry.isDirectory())return [{path:rel,name:entry.name,kind:"directory",byteLength:null}];
       if(!entry.isFile())return [];
-      const stat=lstatSync(join(dir,entry.name));
+      let stat;
+      try { stat=lstatSync(join(dir,entry.name)); }
+      catch (error) { if (error.code === "ENOENT") return []; throw error; }
       return stat.nlink===1&&materialType(rel)?[{path:rel,name:entry.name,kind:"file",byteLength:stat.size}]:[];
     });
   }else{

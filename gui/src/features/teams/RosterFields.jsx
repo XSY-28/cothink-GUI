@@ -3,25 +3,42 @@ import {switchModelRoles} from "../../../../src/model-roster.js";
 import {ModelEditor, identity} from "./ModelEditor.jsx";
 import styles from "./TeamPanel.module.css";
 
-const emptyRef = () => ({provider:"",modelId:""});
+let nextSeatKey = 1;
+const seatKey = () => `seat-${nextSeatKey++}`;
+const emptyRef = () => ({ _uid: seatKey(), provider: "", modelId: "" });
+export const withSeatKeys = (refs) => (refs ?? []).map((r) => ({ ...r, _uid: r._uid || seatKey() }));
+export const stripSeatKeys = (draft) => ({
+  ...(draft.id ? { id: draft.id } : {}),
+  name: draft.name,
+  main: (({ _uid, ...rest }) => rest)(draft.main),
+  secondary: draft.secondary.map(({ _uid, ...rest }) => rest),
+});
 export const newRoster = (name="") => ({name,main:emptyRef(),secondary:[emptyRef()]});
 
 export function RosterFields({draft,setDraft,models,providers,onboarding,disabled,actualThinking,authFields}) {
+  const editingExisting = !!draft.id;
   return <fieldset disabled={disabled} className={styles.fields}>
-    <label>新阵容名称<input aria-label="新阵容名称" required maxLength={80} value={draft.name} placeholder="为新阵容取名，原阵容保留"
+    <label>{editingExisting ? "阵容名称" : "新阵容名称"}<input aria-label="新阵容名称" required maxLength={80} value={draft.name}
+      placeholder={editingExisting ? "修改阵容名称" : "为新阵容取名，原阵容保留"}
       onChange={e=>setDraft({...draft,name:e.target.value})}/></label>
     <ModelEditor label="主模型" value={draft.main} models={models} providers={providers} onboarding={onboarding}
       used={onboarding ? new Set(draft.secondary.map(identity)) : undefined}
-      onIdentity={next=>setDraft(d=>!onboarding && d.main.modelId ? switchModelRoles(d,next) : {...d,main:next})}
+      onIdentity={next=>setDraft(d=>{
+        if (!onboarding && d.main.modelId) {
+          const switched = switchModelRoles(d, next);
+          return { ...d, main: { ...switched.main, _uid: d.main._uid }, secondary: switched.secondary.map((r, i) => ({ ...r, _uid: d.secondary[i]?._uid || seatKey() })) };
+        }
+        return { ...d, main: { ...next, _uid: d.main._uid } };
+      })}
       onParameters={main=>setDraft({...draft,main})}>
       {draft.main.provider && authFields([draft.main.provider])}
     </ModelEditor>
     {!onboarding && <p className="field-note">本对话统一采用 {actualThinking}，提交时覆盖所有模型的思考参数；另存保留各模型的三档配置。</p>}
-    {draft.secondary.map((value,index)=><div key={index}>
+    {draft.secondary.map((value,index)=><div key={value._uid || index}>
       <ModelEditor label={`副模型 ${index+1}`} value={value} models={models} providers={providers} onboarding={onboarding}
         used={new Set([draft.main,...draft.secondary.filter((_,i)=>i!==index)].map(identity))}
-        onIdentity={next=>setDraft(d=>({...d,secondary:d.secondary.map((r,i)=>i===index ? next : r)}))}
-        onParameters={next=>setDraft(d=>({...d,secondary:d.secondary.map((r,i)=>i===index ? next : r)}))}>
+        onIdentity={next=>setDraft(d=>({...d,secondary:d.secondary.map((r,i)=>i===index ? { ...next, _uid: r._uid } : r)}))}
+        onParameters={next=>setDraft(d=>({...d,secondary:d.secondary.map((r,i)=>i===index ? { ...next, _uid: r._uid } : r)}))}>
         {value.provider && ([draft.main,...draft.secondary.slice(0,index)].some(r=>r.provider===value.provider)
           ? <p className="field-note">与前面的席位共用 {value.provider} 认证。</p> : authFields([value.provider]))}
       </ModelEditor>

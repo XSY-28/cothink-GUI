@@ -55,6 +55,9 @@
 @media (pointer:coarse) { .workspaceRow { min-width:44px; min-height:44px; } }
 @media (forced-colors:active) { .teamRow[aria-current="page"] { border:1px solid ButtonText; } }
 
-.teamMenu { position:fixed; inset:auto; margin:0; padding:4px; min-width:132px; background:var(--raised); border:1px solid var(--control-line); border-radius:8px; box-shadow:var(--shadow); }
-.teamMenu button { display:block; width:100%; text-align:left; color:var(--error); background:transparent; border:0; }
+.teamMenu { position:fixed; inset:auto; margin:0; padding:4px; min-width:142px; background:var(--raised); border:1px solid var(--control-line); border-radius:8px; box-shadow:var(--shadow); }
+.teamMenu:popover-open { display:grid; gap:2px; }
+.teamMenu button { display:block; width:100%; text-align:left; color:var(--ink); background:transparent; border:0; border-radius:6px; font-size:13px; padding:7px 10px; }
+.teamMenu button.dangerMenu { color:var(--error); }
 .teamMenu button:hover, .teamMenu button:focus-visible { background:var(--accent-soft); }
+.menu button.dangerMenu { color:var(--error); }

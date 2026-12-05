@@ -59,5 +59,8 @@ if (!process.send || !/^[\da-f-]{36}$/i.test(nonce ?? '') || process.env.NODE_OP
     host=await startGuiServer({home,cwd:neutralDirectory(home),port:0,open:false,suggestedProject:null,installation:'desktop',assetDirectory:join(backend,'gui/dist')});
     if(orphaned || !process.connected) await stop(shutdownId ?? 'parent-disconnected');
     else send({type:'ready',nonce,origin:host.origin,token:host.token,backendVersion:build.backendVersion,protocolVersion:build.protocolVersion,buildId:build.buildId});
-  } catch {startupError('HOST_START_FAILED');}
+  } catch (error) {
+    try { process.stderr.write(`[cothink-host] startup failed: ${String(error?.message || error).slice(0, 500)}\n`); } catch {}
+    startupError('HOST_START_FAILED');
+  }
 }

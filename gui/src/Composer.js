@@ -6,8 +6,8 @@ import {shouldSubmit,THINKING_LEVELS} from "./view.js";
 import {GUI_INPUT_VERSION} from "../../src/gui-turn-options.js";
 const h=React.createElement;
 export function Composer({session,boot,draft,onDraft,onSubmit,busy,submitting,pending,onSettings,onPlugins,workRequest,onWorkRequest,draftConflict,onResolveDraft,turnOptions,onTurnOptions,onOpenTurnLimits,homeReady=false,creating=false,homeCreationPending=false,editorKey,materials=[],materialCapabilities,materialError,onImportMaterials,onRemoveMaterial,onRetryMaterial,onPreviewMaterial,onChooseProjectFiles,onChooseSkill,selectedSkill,onRemoveSkill,thinking,onThinkingChange,onThinkingRecover,connection}) {
-  const composing=useRef(false), input=useRef(null), fileInput=useRef(null), addTrigger=useRef(null), menuPanel=useRef(null), importing=useRef(new Map());
-  const [addingFor,setAddingFor]=useState(), [importError,setImportError]=useState(null), [,showImportState]=useState(0), team=session?.team;
+  const composing=useRef(false), input=useRef(null), fileInput=useRef(null), addTrigger=useRef(null), menuPanel=useRef(null), importing=useRef(new Map()), dragDepth=useRef(0);
+  const [addingFor,setAddingFor]=useState(), [dragOver,setDragOver]=useState(false), [importError,setImportError]=useState(null), [,showImportState]=useState(0), team=session?.team;
   const scope=editorKey??session?.id??null, importScope=session?.id??null;
   const adding=addingFor===scope;
   useEffect(()=>{
@@ -19,7 +19,7 @@ export function Composer({session,boot,draft,onDraft,onSubmit,busy,submitting,pe
     document.addEventListener("focusin",closeOutside,true);
     return()=>{document.removeEventListener("pointerdown",closeOutside,true);document.removeEventListener("focusin",closeOutside,true);};
   },[adding]);
-  useEffect(()=>{setAddingFor(undefined);setImportError(null);},[scope]);
+  useEffect(()=>{setAddingFor(undefined);setImportError(null);setDragOver(false);dragDepth.current=0;},[scope]);
   const grow=()=>{
     const node=input.current;
     if(!node)return;
@@ -85,16 +85,23 @@ export function Composer({session,boot,draft,onDraft,onSubmit,busy,submitting,pe
     workRequest&&["work","制作网页 · 仅本次",()=>onWorkRequest?.(null)],
   ].filter(Boolean);
 
-  return h("form",{className:"composer",onSubmit:e=>{e.preventDefault();send();},onKeyDown:e=>{
+  return h("form",{className:`composer${dragOver?" is-drag-over":""}`,onSubmit:e=>{e.preventDefault();send();},onKeyDown:e=>{
     if(e.key==="Escape"&&adding&&!composing.current&&!e.nativeEvent?.isComposing&&e.keyCode!==229){
       e.preventDefault();e.stopPropagation();setAddingFor(undefined);
       addTrigger.current?.focus();
+    }
+  },onDragEnter:e=>{
+    if(onImportMaterials&&!optionDisabled&&Array.from(e.dataTransfer?.types??[]).includes("Files")){
+      e.preventDefault();dragDepth.current++;setDragOver(true);
     }
   },onDragOver:e=>{
     if(onImportMaterials&&Array.from(e.dataTransfer?.types??[]).includes("Files")){
       e.preventDefault();e.dataTransfer.dropEffect=optionDisabled?"none":"copy";
     }
+  },onDragLeave:()=>{
+    if(dragDepth.current>0){dragDepth.current--;if(dragDepth.current===0)setDragOver(false);}
   },onDrop:e=>{
+    dragDepth.current=0;setDragOver(false);
     const files=Array.from(e.dataTransfer?.files??[]);
     if(onImportMaterials&&files.length){e.preventDefault();importFiles(files);}
   }},
@@ -150,7 +157,7 @@ export function Composer({session,boot,draft,onDraft,onSubmit,busy,submitting,pe
   h("textarea",{id:"message-input",ref:input,rows:2,value:draft,disabled:disabled||homeReady&&creating,
     placeholder:busy ? "任务进行中，可以继续写草稿……" : "描述任务，或继续讨论……",
     onPaste:e=>{
-      const files=Array.from(e.clipboardData?.files??[]).filter(file=>file.type.startsWith("image/"));
+      const files=Array.from(e.clipboardData?.files??[]).filter(file=>file.size>0);
       if(files.length&&!optionDisabled&&onImportMaterials){e.preventDefault();importFiles(files);}
     },
     onChange:e=>onDraft(e.target.value),onCompositionStart:()=>{composing.current=true;},onCompositionEnd:()=>{composing.current=false;},
@@ -158,7 +165,12 @@ export function Composer({session,boot,draft,onDraft,onSubmit,busy,submitting,pe
   }),
   h("div",{className:"composer-options"},
     addActions.length>0 && h("button",{type:"button",ref:addTrigger,disabled:optionDisabled,"aria-label":"添加本次操作","aria-expanded":adding,onClick:()=>setAddingFor(adding?undefined:scope)},h(Icon,{name:"plus"})),
-    adding && h("div",{className:"composer-add-menu composer-add-actions",ref:menuPanel},
+    adding && h("div",{className:"composer-add-menu composer-add-actions",ref:menuPanel,role:"group","aria-label":"添加操作",onKeyDown:event=>{
+      const items=Array.from(menuPanel.current?.querySelectorAll('button:not(:disabled)')??[]);
+      const idx=items.indexOf(document.activeElement);
+      const next=event.key==="ArrowDown"?(idx+1)%items.length:event.key==="ArrowUp"?(idx-1+items.length)%items.length:event.key==="Home"?0:event.key==="End"?items.length-1:null;
+      if(next!==null&&items.length){event.preventDefault();items[next]?.focus();}
+    }},
       ...addActions.map(([label,action])=>h("button",{key:label,type:"button",disabled:optionDisabled,onClick:()=>doAction(action)},label))),
     h("div",{className:"composer-submit-controls"},
       h(ThinkingControl,{scope,thinking,disabled:thinkingDisabled,onChange:onThinkingChange}),

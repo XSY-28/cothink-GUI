@@ -10,9 +10,17 @@ function downloadBlob(blob,name) {const url=URL.createObjectURL(blob),a=document
 
 export function OutcomeFiles({taskId,status,resultRevision,commands,onOpen}) {
   const [result,setResult]=useState(null),[error,setError]=useState('');
-  const current=useRef(commands);current.current=commands;
-  useEffect(()=>{let alive=true;setResult(null);setError('');
-    current.current.loadFiles(taskId).then(value=>{if(alive)setResult(value);}).catch(e=>{if(alive)setError(e.message);});return()=>{alive=false;};
+  const current=useRef(commands), lastTaskId=useRef(taskId);
+  current.current=commands;
+  useEffect(()=>{
+    let alive=true;
+    if (lastTaskId.current !== taskId) {
+      lastTaskId.current = taskId;
+      setResult(null);
+    }
+    setError('');
+    current.current.loadFiles(taskId).then(value=>{if(alive)setResult(value);}).catch(e=>{if(alive)setError(e.message);});
+    return()=>{alive=false;};
   },[taskId,status,resultRevision]);
   return <div className={styles.outcome} aria-label="本次成果文件">
     {result?.items.length>0?<><strong>本次文件</strong><div className={styles.outcomeLinks}>{result.items.map(item=><button key={key(item.ref)} onClick={e=>onOpen(item.ref,item.status==='deleted'?'diff':'preview',e)}>{item.name}<small>{item.ref?.draft?'未验收草稿 · ':''}{labels[item.status]}</small></button>)}</div></>:
@@ -107,7 +115,7 @@ export function FilePanel({task,sessionId,selection,commands,onSelection,onRecor
       {loading&&<p role="status">读取固定版本文件…</p>}
       {error&&<div className={styles.fallback}><p role="alert">{error}</p><p>原始文件未改写。可切换源码、差异，或查看下方已有截图。</p></div>}
       {selectedEvidence.map(({taskId,evidence,version})=><VisualEvidence key={taskId+evidence.toolCallId} work={{visualEvidence:[evidence]}} taskId={taskId} commands={commands} currentVersion={version} expandFrames />)}
-      {content?.diff&&(content.diff.binary?<p className={styles.fallback}>二进制变更；完整二进制内容保留在原文件和完整补丁中。</p>:<pre className={styles.code} tabIndex={0}>{content.diff.patch}</pre>)}
+      {content?.diff&&(content.diff.binary?<p className={styles.fallback}>二进制变更；完整二进制内容保留在原文件和完整补丁中。</p>:<DiffPatch patch={content.diff.patch} />)}
       {content?.url&&(content.representation==='static-preview'?<><p className="field-note">静态预览：脚本、表单、导航和外部资源未运行。</p><iframe sandbox="" referrerPolicy="no-referrer" src={content.url} title={`静态预览 ${item.name}`} className={styles.frame}/></>:<img className={styles.image} src={content.url} alt={item.name}/>)}
       {content?.text!==undefined&&(tab==='preview'&&item.previewKind==='markdown'?<div className={`prose ${styles.markdown}`}><Markdown text={content.text} resolveImage={commands.resolveImage&&fileRef?resolveImage:undefined}/></div>:<pre className={styles.code} tabIndex={0}>{content.text}</pre>)}
     </>}
@@ -127,4 +135,19 @@ export function FilePanel({task,sessionId,selection,commands,onSelection,onRecor
 }
 function tabFor(item,tab) {
   return item.status==='deleted'?'diff':item.status==='unchanged'&&tab==='diff'?'preview':tab??'preview';
+}
+function DiffPatch({patch}) {
+  const lines = String(patch ?? "").split("\n");
+  return <pre className={`diff ${styles.code}`} tabIndex={0}>
+    {lines.map((line, i) => {
+      const cls = line.startsWith("+") && !line.startsWith("+++")
+        ? "add"
+        : line.startsWith("-") && !line.startsWith("---")
+          ? "remove"
+          : line.startsWith("@@") || line.startsWith("diff ")
+            ? "hunk"
+            : undefined;
+      return <span key={i} className={cls}>{line || " "}</span>;
+    })}
+  </pre>;
 }

@@ -2,12 +2,22 @@
 <meta charset="utf-8">
 <script>
   // Render inside the sandbox. The parent sends no session or desktop capabilities.
+  function normalizePreviewHtml(source) {
+    if (/^\s*<!doctype\b/i.test(source)) return source;
+    if (/^\s*<svg\b/i.test(source)) {
+      return '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;display:grid;place-items:center;background:#fff}svg{max-width:100%;max-height:100%}</style></head><body>' + source + '</body></html>';
+    }
+    if (!/<html\b/i.test(source)) {
+      return '<!doctype html><meta charset="utf-8">' + source;
+    }
+    return '<!doctype html>' + source;
+  }
   function render(event) {
     if (parent === window || event.source !== parent ||
         event.origin !== location.origin || typeof event.data !== "string") return;
     window.removeEventListener("message", render);
     document.open();
-    document.write(event.data);
+    document.write(normalizePreviewHtml(event.data));
     document.close();
   }
   window.addEventListener("message", render);

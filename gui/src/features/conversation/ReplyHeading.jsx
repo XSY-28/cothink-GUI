@@ -1,11 +1,18 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {elapsedLabel, statusLabel} from "../../view.js";
 import {ChatTeamAvatar, teamAvatarFor} from "../avatars/TeamAvatar.jsx";
 import styles from "./Conversation.module.css";
 
-export function ReplyHeading({turn, now, workspace, children}) {
-  const elapsed = elapsedLabel(turn, now);
+export function ReplyHeading({turn, now: fixedNow, workspace, children}) {
   const running = ["running", "preparing", "cancelling"].includes(turn.status);
+  const [tick, setTick] = useState(() => fixedNow ?? Date.now());
+  useEffect(() => {
+    if (!running || fixedNow !== undefined) return;
+    setTick(Date.now());
+    const timer = setInterval(() => setTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running, fixedNow, turn.taskId]);
+  const elapsed = elapsedLabel(turn, fixedNow ?? tick);
   const avatar = turn.finalText && teamAvatarFor(workspace);
 
   return <header className={styles.answerHeading}>

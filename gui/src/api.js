@@ -119,6 +119,17 @@ export function createApi(token, fetcher = (...args) => fetch(...args)) {
       if(!response.ok||response.headers.get('content-type')!=='image/png')throw Error('截图读取失败，请检查本任务证据。');
       return URL.createObjectURL(await response.blob());
     },
+    async exportSession(id, format = "markdown") {
+      const response = await fetcher("/api/session-export?" + new URLSearchParams({ id, format }), { headers });
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null);
+        throw Object.assign(Error(failure?.error ?? "导出对话失败。"), { code: failure?.code, status: response.status });
+      }
+      const disposition = response.headers.get("content-disposition") || "";
+      const match = /filename\*=UTF-8''([^;]+)|filename="([^"]+)"/i.exec(disposition);
+      const filename = match?.[1] ? decodeURIComponent(match[1]) : match?.[2] || `cothink-${id.slice(0, 8)}.${format === "json" ? "json" : "md"}`;
+      return { blob: await response.blob(), filename };
+    },
     action: (action, args = {}) =>
       request("/api/action", {
         method: "POST",
@@ -144,7 +155,7 @@ export function createApi(token, fetcher = (...args) => fetch(...args)) {
     },
     subscribe(invalidate, status) {
       const abort = new AbortController();
-      let timer;
+      let timer, delay = 1500;
       async function connect() {
         try {
           const response = await fetcher("/api/events", {
@@ -153,13 +164,28 @@ export function createApi(token, fetcher = (...args) => fetch(...args)) {
             signal: abort.signal,
           });
           if (!response.ok || !response.body) throw Error("events unavailable");
+          delay = 1500;
           status("connected");
           const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
           try {
             while (!abort.signal.aborted) {
-              const { done } = await reader.read();
+              const { done, value } = await reader.read();
               if (done) break;
-              invalidate();
+              buffer += typeof value === "string" ? value : decoder.decode(value, { stream: true });
+              const frames = buffer.split("\n\n");
+              buffer = frames.pop() ?? "";
+              for (const frame of frames) {
+                const lines = frame.split("\n").filter((l) => l && !l.startsWith(":"));
+                if (!lines.length) continue;
+                const dataLine = lines.find((l) => l.startsWith("data:"));
+                let payload;
+                if (dataLine) {
+                  try { payload = JSON.parse(dataLine.slice(5).trim()); } catch {}
+                }
+                invalidate(payload);
+              }
             }
           } finally {
             reader.releaseLock();
@@ -170,7 +196,8 @@ export function createApi(token, fetcher = (...args) => fetch(...args)) {
         if (!abort.signal.aborted) {
           status("reconnecting");
           invalidate();
-          timer = setTimeout(connect, 1800);
+          timer = setTimeout(connect, delay);
+          delay = Math.min(delay * 2, 15000);
         }
       }
       connect();

@@ -55,6 +55,21 @@ export function addTeam(config, team) {
   return validateTeamConfig(next);
 }
 
+export function updateTeam(config, { id, name, main, secondary }) {
+  validateTeamConfig(config);
+  const index = config.teams.findIndex((t) => t.id === id);
+  if (index < 0) fail("team 不存在或已删除，请刷新列表。");
+  const next = structuredClone(config);
+  const existing = next.teams[index];
+  next.teams[index] = {
+    id: existing.id,
+    name: name !== undefined ? normalizeTeamName(name) : existing.name,
+    main: main !== undefined ? structuredClone(main) : existing.main,
+    secondary: secondary !== undefined ? structuredClone(secondary) : existing.secondary,
+  };
+  return validateTeamConfig(next);
+}
+
 export function removeTeam(config, { targetId, currentTeam }) {
   validateTeamConfig(config);
   if (config.teams.length <= 1) fail("至少保留一个 team。");

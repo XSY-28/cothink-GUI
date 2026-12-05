@@ -2,9 +2,9 @@ import React, {useRef} from "react";
 
 import {IconAction} from "../../Icon.js";
 
-export function DetailHeader({preview, onClose}) {
+export function DetailHeader({preview, onClose, onReload}) {
   return <div className="detail-back">{preview
-    ? <><strong>网页预览</strong><IconAction icon="close" label="关闭预览" onClick={onClose}/></>
+    ? <><strong>网页预览</strong><span className="inline-actions">{onReload && <button type="button" onClick={onReload}>重新加载</button>}<IconAction icon="close" label="关闭预览" onClick={onClose}/></span></>
     : <button onClick={onClose}>← 返回对话</button>}</div>;
 }
 

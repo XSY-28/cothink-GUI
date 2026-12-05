@@ -20,6 +20,28 @@ CoThink 想探索的是，怎样**用算力换智力**。一项任务要经过�
 
 **0.8.14-desktop.37** 在侧栏右键单击 Team 头像，选择「删除 Team」并确认。该 Team 及其全部对话将从 CoThink 移除，磁盘上的项目文件会保留。
 
+**收官完善（`final-polish` 分支，未打包发布）**
+- **对话体验与视觉**：修复深色模式下用户气泡与发送按钮对比度；补齐实时流式输出与阶段状态展示、回到底部浮钮、代码语法高亮、LaTeX `\(...\)`/`\[...\]` 公式归一化，以及普通对话的「协作详情」入口；侧栏 Team 改为按创建时间稳定排序防止点击时跳动，并支持键盘 `:focus-visible` 标签与右键快捷菜单（新建对话 / 管理 Team / 删除 Team）。
+- **管理与配置闭环**：支持单条对话删除与 Markdown / JSON 导出；Team 创建后可在「管理 Team」中修改头像、更换目录或调整默认阵容；阵容支持原地编辑与全局管理；自定义服务商新增 `openai-responses` 协议、`reasoning` 与图片输入开关以及清除认证/删除自定义配置；主题新增「跟随系统」；新增快捷键 `Cmd/Ctrl+K`（搜索）、`Cmd/Ctrl+N`（新建对话）、`Cmd/Ctrl+,`（设置）。
+- **后端、安全与桌面壳**：修复密钥脱敏（覆盖 OAuth 凭据与 `Authorization` 请求头，不误伤协议字段，容错损坏配置）、目录浏览器隐藏/数据目录防护、`claude-fable-5-2` / `openai-codex` 审查身份与 Markdown 围栏 JSON 裁决解析、子监督 `collect()` 隔离、控制器拆分（`gui-extension-bridge` / `gui-catalog-service` / `gui-session-export`）、目录/材料/日志性能缓存与有界清理，以及 Electron 窗口尺寸持久化、暗色防闪白启动、页面崩溃直接重载与后台诊断日志。
+
+## 本地开发与验证
+
+需要 Node.js 22.19 或更新版本：
+
+```sh
+npm ci --ignore-scripts
+npm run build:gui
+npm run gui
+```
+
+常用测试命令：
+
+- `npm test`：核心协议、运行时、团队与版本测试
+- `npm run test:gui`：GUI 控制器、HTTP 服务、组件与 Playwright 界面测试
+- `npm run test:app`：桌面宿主、统一项目会话、内置技能、上下文管理与收官回归测试
+- `npm run test:agent-sync-core`：`packages/agent-sync` 独立内核测试（其中容器执行用例需本机运行 Docker）
+
 ## 下载
 
 - **Windows 桌面 App**：关闭 CoThink，从 [Windows .36 发行页](https://github.com/XSY-28/cothink-GUI/releases/tag/v0.8.14-desktop.36) 下载相应的安装器。Intel、AMD 电脑选 x64，骁龙电脑选 ARM64。双击可安装或更新，运行时和动态 Team 头像已内置。

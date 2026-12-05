@@ -49,7 +49,11 @@ export function ReplyActions({turn, forkDisabled, showChanges, onDetails, onCopy
     {turn.finalText && <IconAction icon="copy" label="复制原文" onClick={()=>onCopy(turn.finalText)} />}
     <IconAction icon="fork" label="从这里分支" disabled={forkDisabled}
       description="保留截至此条回复的上下文，在新对话中继续" onClick={()=>onFork(turn.taskId)} />
-    {showChanges && <button type="button" onClick={event=>onDetails(turn.taskId,"changes",event)}>变更与检查</button>}
+    {showChanges ? (
+      <button type="button" onClick={event=>onDetails(turn.taskId,"changes",event)}>变更与检查</button>
+    ) : onDetails ? (
+      <button type="button" onClick={event=>onDetails(turn.taskId,"collaboration",event)}>协作详情</button>
+    ) : null}
   </footer>;
 }
 

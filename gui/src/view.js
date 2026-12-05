@@ -99,6 +99,8 @@ export const phaseLabel = (value) =>
     "worker-prepare": "成员独立理解",
     "worker-conflict-resolution": "成员核对更正",
     "visual-review": "独立视觉审查",
+    streaming: "生成中",
+    planning: "规划中",
   })[value] ||
   value ||
   "等待阶段记录";
@@ -119,15 +121,25 @@ export function checkLabel(check) {
   if (check.verification !== "passed") return "未验证（空检查策略）";
   return check.reusedFrom ? "通过（复用既有检查）" : "通过";
 }
+const durableRecoveryKeys = new Set(["cothink.pending", "cothink.creations", "cothink.thinking-pending"]);
 export function readGuiStorage(key, fallback = null) {
-  try { return JSON.parse(globalThis.sessionStorage.getItem(key) ?? "null") ?? fallback; }
-  catch { return fallback; }
+  try {
+    const raw = (durableRecoveryKeys.has(key) ? globalThis.localStorage?.getItem(key) : null)
+      ?? globalThis.sessionStorage?.getItem(key) ?? "null";
+    return JSON.parse(raw) ?? fallback;
+  } catch { return fallback; }
 }
 export function writeGuiStorage(key, value) {
-  try {
-    if (value == null) globalThis.sessionStorage.removeItem(key);
-    else globalThis.sessionStorage.setItem(key, JSON.stringify(value));
-  } catch { /* A browser buffer is best-effort; the host owns saved state. */ }
+  const targets = durableRecoveryKeys.has(key)
+    ? [globalThis.localStorage, globalThis.sessionStorage]
+    : [globalThis.sessionStorage];
+  for (const storage of targets) {
+    try {
+      if (!storage) continue;
+      if (value == null) storage.removeItem(key);
+      else storage.setItem(key, JSON.stringify(value));
+    } catch { /* A browser buffer is best-effort; the host owns saved state. */ }
+  }
 }
 
 // Local unsent text must survive background snapshots and a late submit response.
@@ -246,7 +258,8 @@ export function readPending() {
 
 export function readCreations() {
   try {
-    const rows=JSON.parse(sessionStorage.getItem("cothink.creations")||"[]");
+    const rows = readGuiStorage("cothink.creations", []);
+    if (!Array.isArray(rows)) return new Map();
     return new Map(rows.filter(([key,row])=>typeof key==="string"&&typeof row?.sessionId==="string"));
   }catch{return new Map();}
 }

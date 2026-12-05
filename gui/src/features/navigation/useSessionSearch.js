@@ -66,9 +66,11 @@ export function useSessionSearch(api, workspaceRef, mounted) {
 
   function searchSessions(change) {
     loadedCount.current = 50;
+    const scopeChanged = change.scope !== undefined && change.scope !== listQuery.current.scope;
     listQuery.current = {...listQuery.current,...change};
     setNavigationQuery(listQuery.current);
-    setSessions([]); setWorkspaceMatches([]); setNextCursor(null); setNavigationError(null);
+    if (scopeChanged) { setSessions([]); setWorkspaceMatches([]); }
+    setNextCursor(null); setNavigationError(null);
     void loadSessions({showProgress:true});
   }
 

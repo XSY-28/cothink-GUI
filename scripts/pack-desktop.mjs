@@ -38,7 +38,7 @@ try {
  const archive=join(scratch,'packed',result[0].filename);
  run('tar',['-xzf',archive]);
  const stage=join(scratch,'app');mkdirSync(stage);
- for(const name of ['main.cjs','preload.cjs','host.mjs','runtime-manifest.json','assets'])cpSync(join(root,'desktop',name),join(stage,name),{recursive:true});
+ for(const name of ['main.cjs','shell-helpers.cjs','preload.cjs','host.mjs','runtime-manifest.json','assets'])cpSync(join(root,'desktop',name),join(stage,name),{recursive:true});
  cpSync(join(scratch,'package'),join(stage,'backend'),{recursive:true,verbatimSymlinks:true});
  const shell=JSON.parse(readFileSync(join(root,'desktop/package.json')));shell.version=pkg.version;delete shell.private;
  writeFileSync(join(stage,'package.json'),JSON.stringify(shell,null,2)+'\n');

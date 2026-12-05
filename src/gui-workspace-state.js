@@ -201,6 +201,9 @@ export function updateGuiWorkspace(home, {workspaceId, expectedRevision, change}
       if (!rosterId(value)) throw Error("默认阵容 ID 无效。");
     } else if (key === "archived") {
       if (typeof value !== "boolean") throw Error("归档状态无效。");
+    } else if (key === "avatarId") {
+      if (typeof value !== "string" || !avatarManifest.some(avatar => avatar.id === value))
+        throw Error("请选择列表中的 Team 头像。");
     } else if (key === "project") {
       if (state.schemaVersion >= 2 || current.project !== null)
         throw workspaceError("WORKSPACE_CONFLICT", "该 Team 已绑定目录；如需另一目录请新建 Team。", current);
@@ -235,6 +238,18 @@ export function deleteGuiWorkspace(home, {workspaceId, expectedRevision}, sessio
     (state.deletedWorkspaceIds ??= []).push(workspaceId);
     state.deletedSessionIds = [...new Set([...(state.deletedSessionIds ?? []), ...sessionIds])];
     return {changed:true, result:{workspaceId, deleted:true}, verify};
+  });
+}
+
+export function recordDeletedGuiSession(home, sessionId, verify) {
+  if (!isWorkspaceId(sessionId)) throw Error("会话 ID 无效。");
+  return write(home, state => {
+    state.schemaVersion = 3;
+    state.legacyMembership ??= {};
+    state.deletedWorkspaceIds ??= [];
+    state.deletedSessionIds = [...new Set([...(state.deletedSessionIds ?? []), sessionId])];
+    delete state.legacyMembership[sessionId];
+    return {changed:true, result:{sessionId, deleted:true}, verify};
   });
 }
 

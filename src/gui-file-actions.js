@@ -32,7 +32,7 @@ export function createGuiFileActions({
         if(found.task)return {found};
         if(getActive()?.taskId===saved.confirmationIntent.taskId&&getActive().sessionId===sessionId)return {joining:getActive().ready};
       }
-      if(getActive()||isManaging())throw Error("当前任务或设置尚未结束，请先等待。");
+      if(getActive()||isManaging()||oauthBusy())throw Error("当前任务或设置尚未结束，请先等待。");
       setManaging(true);
       try {
         assertSessionUnarchived(sessionId);
@@ -50,12 +50,15 @@ export function createGuiFileActions({
         if(isShuttingDown())throw Error("宿主正在关闭，任务未发送。");
         const reservation=await reserveConfirmation({home,source,proposalRef,sessionId,workspaceId:membership.workspaceId,submissionId,save});
         const found=await confirmationState({home,source,reservation});
-        return {source,reservation,found};
+        const result={source,reservation,found};
+        if(found.task)return result;
+        setManaging(false);
+        return {submitted:submit({sessionId:args.sessionId,input:source.input,submissionId:reservation.submissionId},result)};
       } finally {setManaging(false);emit();}
     });
     if(prepared.joining)return prepared.joining;
-    if(prepared.found.task)return {taskId:prepared.found.task.id,sessionId:args.sessionId};
-    return submit({sessionId:args.sessionId,input:prepared.source.input,submissionId:prepared.reservation.submissionId},prepared);
+    if(prepared.submitted)return prepared.submitted;
+    return {taskId:prepared.found.task.id,sessionId:args.sessionId};
   }
   async function inspectContinuation(args) {
     if(!args||Object.keys(args).some(k=>!["sessionId","sourceRootTaskId","draft"].includes(k))||
@@ -109,12 +112,16 @@ export function createGuiFileActions({
             taskCache.delete(source.id);
           }});
         const updated=readTask(home,source.id);
-        return {source:updated,reservation,found:await confirmationState({home,source:updated,reservation})};
+        const found=await confirmationState({home,source:updated,reservation});
+        const result={source:updated,reservation,found};
+        if(found.task)return result;
+        setManaging(false);
+        return {submitted:submit({sessionId:args.sessionId,input:updated.input,submissionId:reservation.submissionId},result)};
       }finally{setManaging(false);emit();}
     });
     if(prepared.joining)return prepared.joining;
-    if(prepared.found.task)return {taskId:prepared.found.task.id,sessionId:args.sessionId};
-    return submit({sessionId:args.sessionId,input:prepared.source.input,submissionId:prepared.reservation.submissionId},prepared);
+    if(prepared.submitted)return prepared.submitted;
+    return {taskId:prepared.found.task.id,sessionId:args.sessionId};
   }
   async function continuePrepared(args) {
     if (!args || Object.keys(args).length!==4 || !isWorkspaceId(args.sessionId) || !isWorkspaceId(args.sourceTaskId) ||

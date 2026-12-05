@@ -296,8 +296,7 @@ export async function importLegacyConfig({
   const keys = credentials(legacy, env);
   privateDirectory(join(home, "backups"));
   const backup = join(home, "backups", `legacy-${randomUUID()}.json`);
-  copyFileSync(source, backup);
-  chmodSync(backup, 0o600);
+  writePrivateBytes(backup, readFileSync(source));
   privateDirectory(join(home, "pi"));
   const path = join(home, "pi", "models.json");
   const catalog = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { providers: {} };

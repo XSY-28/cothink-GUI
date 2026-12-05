@@ -60,6 +60,7 @@ jobs:
       - run: npm test
       - run: npm run test:agent-sync-core
       - run: npm run test:gui
+      - run: npm run test:app
       - run: npm run test:visual
       - run: npm run test:pi-terminal
       - name: Build and pack the candidate

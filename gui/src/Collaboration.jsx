@@ -12,15 +12,17 @@ export function Collaboration({
   setTab,
   onExpand,
   onClose,
+  hideClose = false,
   commands,
 }) {
   const [now, setNow] = useState(Date.now());
+  const ticking = ["running", "preparing", "cancelling"].includes(task?.status);
   useEffect(() => {
-    if (task?.status !== "running") return;
+    if (!ticking) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [task?.id, task?.status]);
+  }, [task?.id, ticking]);
   const [target, setTarget] = useState(null),
     pane = useRef(null);
   const participants = (task?.participants || []).filter(
@@ -61,14 +63,14 @@ export function Collaboration({
         <div>
           <h2>执行记录</h2>
         </div>
-        <button
+        {!hideClose && <button
           type="button"
           className="icon-button"
           aria-label="收起本轮协作"
           onClick={onClose}
         >
           ×
-        </button>
+        </button>}
       </header>
       {!task ? (
         <div className="collaboration-empty">

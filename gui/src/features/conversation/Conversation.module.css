@@ -22,9 +22,10 @@
 .userMessage { max-width:88%; min-width:0; }
 .userText {
   white-space:pre-wrap; font-size:15px; line-height:1.7; overflow-wrap:anywhere;
-  border:1px solid transparent; padding:10px 14px; border-radius:16px 16px 5px 16px;
+  border:1px solid var(--user-bubble-bg); padding:10px 14px; border-radius:16px 16px 5px 16px;
+  background:var(--user-bubble-bg); color:var(--user-bubble-ink);
 }
-.userText, .composerArea :global(.send:not(:disabled)) { background:#242424; color:#fff; border-color:#242424; }
+.composerArea :global(.send:not(:disabled)) { background:var(--send-bg); color:var(--send-ink); border-color:var(--send-bg); }
 .answerHeading { display:flex; align-items:center; gap:8px; margin-bottom:13px; }
 .answerHeading :global(.stop-button) { margin-inline-start:auto; }
 .elapsed { font-size:12px; font-variant-numeric:tabular-nums; color:var(--muted); }
@@ -70,4 +71,48 @@
 .proposalText {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.streamingBlock {
+  position: relative;
+}
+.streamingMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  margin: 4px 0 8px;
+}
+.streamingPulse {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: cothinkPulse 1.4s ease-in-out infinite;
+}
+@keyframes cothinkPulse {
+  0%, 100% { opacity: 0.3; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .streamingPulse { animation: none; opacity: 0.8; }
+}
+.scrollToBottomWrap {
+  position: sticky;
+  bottom: 12px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  margin-top: -40px;
+  z-index: 3;
+}
+.scrollToBottom {
+  pointer-events: auto;
+  font-size: 12px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--raised);
+  border: 1px solid var(--control-line);
+  box-shadow: 0 6px 20px #0000001c;
 }

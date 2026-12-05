@@ -3,6 +3,7 @@ export function workModelIdentity({modelId}) {
   const id = modelId.replace(/^(?:openai|anthropic|deepseek|moonshotai|moonshot)\//, "");
   if (id === "k3.1-pro") return "kimi-k3.1-pro";
   if (id === "anthropic.claude-opus-5-5" || id === "claude-opus-5.5") return "claude-opus-5-5";
+  if (id === "anthropic.claude-fable-5-2" || id === "claude-fable-5.2") return "claude-fable-5-2";
   if (id === "deepseek-v4.1-flash1017") return "deepseek-v4.1-flash-1017";
   return id;
 }

@@ -1,4 +1,8 @@
 import {normalizeThinkingPreference,DEFAULT_THINKING_LEVEL} from "./thinking.js";
+import { createGuiExtensionBridge } from "./gui-extension-bridge.js";
+import { createGuiCatalogService } from "./gui-catalog-service.js";
+import { createGuiTaskIndex } from "./gui-task-index.js";
+import { exportGuiSession } from "./gui-session-export.js";
 import { createGuiMaterialActions } from "./gui-material-actions.js";
 import {createGuiFileActions} from "./gui-file-actions.js";
 import {contextToolNames,contextDigest,contextSnapshot,contextState,readContextDisk,compactContext,contextOperationView} from './context-management.js';
@@ -13,7 +17,7 @@ import {
   createGuiWorkspace, validateWorkspaceAction, importGuiWorkspaceProjects, isWorkspaceId,
   readGuiWorkspaces, readableWorkspaceTable, taskTeamWasDeleted, updateGuiWorkspace, rebindGuiWorkspace, queryGuiWorkspaceRebind, workspaceError,
 } from "./gui-workspace-state.js";
-import {persistNewGuiSession, assertNewGuiSessionId, scopeAfterTruncatedTail, freezeWorkspaceHistory, workspaceFacts, projectMembership, branchFacts, deleteTeamConversations} from "./gui-session-persistence.js";
+import {persistNewGuiSession, assertNewGuiSessionId, scopeAfterTruncatedTail, freezeWorkspaceHistory, workspaceFacts, projectMembership, branchFacts, deleteTeamConversations, deleteSingleConversation} from "./gui-session-persistence.js";
 import {guiFiles, guiFile, guiFileDiff} from "./gui-files.js";
 import {readSessionUiState, writeSessionUiState, writeSessionViewState, initializeSessionView, readHomeDraft, writeHomeDraft, sessionStateError} from "./session-ui-state.js";
 import {createUpdateService, formatUpdateStatus, updateInstructions} from "./updates.js";
@@ -70,9 +74,11 @@ import { hasFileWork, taskSummaryRequests } from "./gui-process-projection.js";
 import { publicTeam, projectGuiTask, projectGuiExecutions, projectGuiProcessCheck, finalGuiText, guiResultRevision, guiDeliverySummary } from "./gui-projection.js";
 import {
   saveGuiTeam,
+  updateGuiTeam,
   removeGuiTeam,
   saveGuiWork,
   saveGuiProvider,
+  removeGuiProvider,
   saveGuiBuiltinSkills,
   createGuiOAuthManager,saveGuiLocalSkills,guiExecutionConfigDigest,inspectGuiExecution,
 } from "./gui-settings.js";
@@ -95,10 +101,13 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
   const holders = new Map(),
     listeners = new Set(),
     live = new Map();
+  const MAX_IDLE_HOLDERS = 6;
   let active = null,
+    continuing = false,
     closed = false,
     shuttingDown = false, drainPromise, shutdownError = null,
     management = false, executionInspection=null, metadataInspection=null, pendingProbeCleanup=null;
+  const catalogService = createGuiCatalogService(home);
   // Serialize only selection acceptance and metadata writes, never task execution.
   let selectionWrite = Promise.resolve();
   function writeSelection(operation) {
@@ -106,14 +115,28 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     selectionWrite = result.catch(() => {});
     return result;
   }
-  const safe = (value) => redact(value, secretValues(home));
-  const emit = () => {
+  const safe = (value) => redact(value, catalogService.secrets());
+  const emit = (meta = null) => {
+    const payload = meta ? { type: "invalidate", ...meta } : { type: "invalidate" };
     for (const listener of listeners)
       try {
-        listener({ type: "invalidate" });
+        listener(payload);
       } catch {
         /* A page cannot stop task execution. */
       }
+  };
+  let progressEmitTimer = null;
+  let pendingProgressMeta = null;
+  const emitProgress = (meta) => {
+    pendingProgressMeta = meta;
+    if (progressEmitTimer) return;
+    progressEmitTimer = setTimeout(() => {
+      progressEmitTimer = null;
+      const next = pendingProgressMeta;
+      pendingProgressMeta = null;
+      emit(next);
+    }, 150);
+    progressEmitTimer.unref?.();
   };
   const materials=createGuiMaterialStore(home), uploads=new Set();
   const refreshedOAuth=new Set();
@@ -122,6 +145,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     for(const entry of oauth.snapshot()){
       if(!entry.saved||refreshedOAuth.has(entry.operationId))continue;
       refreshedOAuth.add(entry.operationId);
+      catalogService.invalidate();
       authRefresh=authRefresh.then(async()=>{
         try{
           await refreshLoadedCatalogs();
@@ -129,10 +153,11 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
         }catch(error){authRefreshError=error;}
       });
     }
-    emit();
+    emit({ scope: "bootstrap" });
   },...(oauthRuntime?{createRuntime:oauthRuntime}:{})});
   const oauthBusy=()=>oauth.snapshot().some(entry=>["running","cancelling"].includes(entry.status));
   async function refreshLoadedCatalogs(){
+    catalogService.invalidate();
     const catalogs=new Set([...holders.values()].map(holder=>holder.runtime?.modelRuntime).filter(Boolean));
     for(const catalog of catalogs){
       const refreshed=await catalog.refresh({allowNetwork:false});
@@ -145,44 +170,16 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     home,materials,uploads,emit,reader,rawTask,readSessionHomeOrigin,assertSessionUnarchived,assertWorkspaceWritable,
     conversationDirectoryAvailable,directoryIdentity,getActive:()=>active,isShuttingDown:()=>shuttingDown,
   });
-  const extensionPrompts=new Map(),extensionNotifications=[],extensionStatuses=new Map();
   let extensionCommand;
-  const uiError=method=>Object.assign(new Error(`EXTENSION_UI_UNSUPPORTED: ${method} requires the cothink terminal entry; native terminal components have no GUI mapping.`),{code:"EXTENSION_UI_UNSUPPORTED"});
-  function cancelExtensionPrompts(sessionId) {for(const prompt of extensionPrompts.values())if(!sessionId||prompt.sessionId===sessionId)prompt.finish(undefined,true);}
-  function extensionUI(sessionId) {
-    const request=(kind,title,detail,opts={})=>new Promise((resolve,reject)=>{
-      if(closed)return reject(Error("宿主已关闭。"));
-      if(typeof title!=="string" || (kind==="select"&&(!Array.isArray(detail)||detail.some(v=>typeof v!=="string"))))return reject(Error("插件提示参数无效。"));
-      const id=randomUUID(),signal=opts.signal??(active?.sessionId===sessionId?active.abort.signal:extensionCommand?.sessionId===sessionId?extensionCommand.abort.signal:undefined);
-      let timer;
-      const prompt={id,sessionId,kind,title,...(kind==="select"?{options:detail}:kind==="confirm"?{message:detail}:{placeholder:detail??""}),
-        ...(opts.timeout?{expiresAt:Date.now()+opts.timeout}:{}),
-        finish(value,cancelled=false){clearTimeout(timer);signal?.removeEventListener("abort",abort);extensionPrompts.delete(id);resolve(cancelled?(kind==="confirm"?false:undefined):value);emit();}};
-      const abort=()=>prompt.finish(undefined,true);
-      if(signal?.aborted)return abort();
-      extensionPrompts.set(id,prompt);signal?.addEventListener("abort",abort,{once:true});
-      if(opts.timeout)timer=setTimeout(abort,opts.timeout);
-      emit();
-    });
-    const ui={
-      select:(title,options,opts)=>request("select",title,options,opts),
-      input:(title,placeholder,opts)=>request("input",title,placeholder,opts),
-      confirm:(title,message,opts)=>request("confirm",title,message,opts),
-      notify(message,type="info"){extensionNotifications.push({id:randomUUID(),sessionId,message:String(message),type});if(extensionNotifications.length>32)extensionNotifications.shift();emit();},
-      setStatus(key,text){const id=sessionId+":"+key;if(text===undefined)extensionStatuses.delete(id);else extensionStatuses.set(id,{sessionId,key,text:String(text)});emit();},
-      setWorkingMessage(text){this.setStatus("working",text);},
-    };
-    for(const method of ["onTerminalInput","setWorkingVisible","setWorkingIndicator","setHiddenThinkingLabel","setWidget","setFooter","setHeader","setTitle","custom","pasteToEditor","setEditorText","getEditorText","editor","addAutocompleteProvider","setEditorComponent","getEditorComponent","getAllThemes","getTheme","setTheme","getToolsExpanded","setToolsExpanded"])ui[method]=()=>{throw uiError(method);};
-    ui.setWidget=(key,content)=>{
-      if(content===undefined)return ui.setStatus("widget:"+key,undefined);
-      if(Array.isArray(content)&&content.every(line=>typeof line==="string"))return ui.setStatus("widget:"+key,content.join("\n"));
-      ui.notify(`EXTENSION_UI_UNSUPPORTED: setWidget(${key}) uses a native terminal component; it was not rendered. Use cothink in the terminal for this decoration.`,"warning");
-    };
-    for(const method of ["setFooter","setHeader"])ui[method]=factory=>{if(factory)ui.notify(`EXTENSION_UI_UNSUPPORTED: ${method} is a terminal decoration and was not rendered.`,"warning");};
-    ui.theme={fg:()=>{throw uiError("theme.fg");},bg:()=>{throw uiError("theme.bg");}};
-    return ui;
-  }
-  const extensionSnapshot=()=>({prompts:[...extensionPrompts.values()].map(({finish,...p})=>p),notifications:extensionNotifications,statuses:[...extensionStatuses.values()],command:extensionCommand?{sessionId:extensionCommand.sessionId}:null});
+  const extensionBridge = createGuiExtensionBridge({
+    emit,
+    isClosed: () => closed,
+    getActive: () => active,
+    getCommand: () => extensionCommand,
+  });
+  const cancelExtensionPrompts = (sessionId) => extensionBridge.cancelPrompts(sessionId);
+  const extensionUI = (sessionId) => extensionBridge.uiForSession(sessionId);
+  const extensionSnapshot = () => extensionBridge.snapshot();
   async function extensionRuntime(sessionId) {
     assertSessionUnarchived(sessionId);
     const holder=await owner(sessionId,{mutating:true}),config=loadConfig(home);
@@ -214,54 +211,10 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     if(previous?.key===key)return previous.value;
     const value=await guiFiles(home,record);
     fileListCache.set(id,{key,value});
+    if(fileListCache.size>128)fileListCache.delete(fileListCache.keys().next().value);
     return value;
   }
-  const signature = path => {
-    try { const s = statSync(path); return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`; }
-    catch (e) { return e.code === "ENOENT" ? "missing" : "unreadable"; }
-  };
-  const finalRequests = record => record.requestIds.filter(id=>id===record.finalCallId)
-    .map(id=>readRequest(home,record.id,id));
-  function taskIndex() {
-    let files;
-    try { files = readdirSync(join(home, "tasks")).filter(n => n.endsWith(".json")); }
-    catch (e) { if (e.code === "ENOENT") return {records: [], errors: []}; throw e; }
-    const records = [], errors = [];
-    for (const name of files) {
-      const id = name.slice(0, -5), path = join(home, "tasks", name);
-      let cached = taskCache.get(id);
-      const stamp = signature(path);
-      const dependencies = ids => ids.map(r => [r, signature(join(home, "requests", r + ".json")),
-        signature(join(home, "requests", r + ".events.jsonl"))]);
-      if (!cached || cached.verifyDelivery || cached.stamp !== stamp || JSON.stringify(dependencies(cached.requestIds)) !== cached.dependencies) {
-        cached = {stamp, requestIds: [], dependencies: "[]"};
-        try {
-          const record = readTask(home, id);
-          if (!Array.isArray(record.requestIds) || record.requestIds.some(r=>typeof r !== "string" || !/^[0-9a-f-]{36}$/.test(r)) || typeof record.input !== "string" || typeof record.createdAt !== "string") throw Error("task summary");
-          cached.verifyDelivery = !!record.deliveryRef;
-          const delivery=guiDeliverySummary(home,record);
-          cached.value = {id: record.id, sessionId: record.sessionId, submissionId: record.submissionId, editorEditId:record.editorEditId,
-            createdAt: record.createdAt, cancelSettledAt: record.cancelSettledAt ?? null, input: record.input, status: delivery.status, error:delivery.error,
-            origin:record.origin,sourceLeaf:record.sourceLeaf,sourceSnapshot:record.sourceSnapshot,contextResult:record.contextResult,singleModel: record.singleModel, flow:record.flow, proposal:record.proposal,proposalRef:record.proposalRef,confirmationIntent:record.confirmationIntent,fileContinuationIntent:record.fileContinuationIntent,fileContinuationError:record.fileContinuationError,confirmationBlocker:workConfirmationBlocker(record),projectPreparationBlocked:record.projectPreparationBlocked,continuationSource:record.continuationSource,materials:record.materials,inputDigest:record.inputDigest,hasWork:hasFileWork(record), finalText: ""};
-          const {requestIds,failedModel}=taskSummaryRequests(home,record,cached.value);
-          cached.requestIds=requestIds;
-          cached.value.failedModel=failedModel;
-          try {
-            cached.value.finalText = finalGuiText(record, finalRequests(record),home);
-            cached.value.resultRevision = fileResultRevision({...record,status:delivery.status,error:delivery.error},cached.value.finalText);
-            cached.value.endedAt = record.endedAt ?? null;
-          } catch { cached.value.historyError = "任务请求记录损坏、缺失或不可用；原文件保留。"; }
-        } catch { cached.error = "任务记录损坏或版本不支持；原文件保留，未知提交不自动重发。"; }
-        cached.dependencies = JSON.stringify(dependencies(cached.requestIds));
-        taskCache.set(id, cached);
-      }
-      if (cached.error) errors.push({taskId: id, error: cached.error});
-      else records.push(cached.value);
-    }
-    for (const id of taskCache.keys()) if (!files.includes(id + ".json")) taskCache.delete(id);
-    records.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
-    return {records, errors};
-  }
+  const {signature,finalRequests,taskIndex}=createGuiTaskIndex({home,taskCache,fileResultRevision});
   const taskRecords = () => taskIndex().records;
   function discoverWorkspaces(infos) {
     return importGuiWorkspaceProjects(home, infos.flatMap(info =>
@@ -379,6 +332,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     if (holder) {
       if (holder.opening) await holder.opening;
       holder.assertOwned();
+      holder.lastUsedAt = Date.now();
       return holder;
     }
     const info = (await summaries()).find((s) => s.id === id);
@@ -391,8 +345,10 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
         persisted: true,
         writer,
         assertOwned: writer.assertOwned,
+        lastUsedAt: Date.now(),
       };
       holders.set(id, holder);
+      void evictIdleHolders(id);
       return holder;
     } catch (e) {
       writer.release();
@@ -416,20 +372,26 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     return {cwd,resourceCwd,projectAvailable:!!projectAvailable,options:selectedResources(options??{},resourceCwd)};
   }
   async function runtime(id, holder, effective) {
+    holder.lastUsedAt = Date.now();
     const manager = holder.sessionManager, resources=chatResources(manager,effective);
+    const resourceKey = JSON.stringify([resources.resourceCwd, resources.projectAvailable]);
     if (holder.runtime?.packageSnapshot.project===resources.resourceCwd && holder.runtimeProjectAvailable===resources.projectAvailable) return holder.runtime;
-    if (holder.opening) return holder.opening;
+    if (holder.opening) {
+      if (holder.openingKey === resourceKey) return holder.opening;
+      await holder.opening.catch(() => {});
+    }
+    holder.openingKey = resourceKey;
     holder.opening = (async () => {
-      if(holder.runtime){
-        await holder.runtime.dispose();
-        holder.runtime=null;
-        holder.writer=acquireSessionWriter(join(home,"pi"),id);
-        holder.assertOwned=holder.writer.assertOwned;
-      }
-      const host = { allowWork:resources.projectAvailable,flow:"unified" };
-      holder.writer.release();
-      holder.writer = null;
       try {
+        if(holder.runtime){
+          await holder.runtime.dispose();
+          holder.runtime=null;
+          holder.writer=acquireSessionWriter(join(home,"pi"),id);
+          holder.assertOwned=holder.writer.assertOwned;
+        }
+        const host = { allowWork:resources.projectAvailable,flow:"unified" };
+        holder.writer.release();
+        holder.writer = null;
         const rt = await createRuntime({
           home,
           cwd: resources.cwd,
@@ -461,6 +423,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
         holder.assertOwned = rt.assertOwned;
         return rt;
       } catch (e) {
+        holder.writer?.release();
         holders.delete(id);
         throw e;
       }
@@ -469,6 +432,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     void opening
       .finally(() => {
         holder.opening = null;
+        holder.openingKey = null;
       })
       .catch(() => {});
     return opening;
@@ -501,6 +465,34 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
       ? "分支的原阅读位置未恢复；从空已读记录继续。"
       : "阅读位置暂未保存。");
     return {view:{initialized:false,lastOpenedAt:null,anchor:null,seenResults},viewError};
+  }
+
+  function extractStreamingText(currentTask) {
+    if (!currentTask) return "";
+    const calls = currentTask.requests?.() ?? [];
+    const latest = [...calls].reverse().find((call) => call.role === "main" && call.sent);
+    if (!latest) return "";
+    if (typeof latest.text === "string" && latest.text) return latest.text;
+    if (!Array.isArray(latest.events) || !latest.events.length) return "";
+    let out = "";
+    for (const event of latest.events) {
+      if (Array.isArray(event?.choices)) {
+        for (const c of event.choices) {
+          if ((c.index == null || c.index === 0) && typeof c.delta?.content === "string") out += c.delta.content;
+        }
+      } else if (event?.type === "content_block_start" && event.content_block?.type === "text" && typeof event.content_block.text === "string") {
+        out += event.content_block.text;
+      } else if (event?.type === "content_block_delta" && event.delta?.type === "text_delta" && typeof event.delta.text === "string") {
+        out += event.delta.text;
+      } else if (event?.type === "response.output_text.delta" && typeof event.delta === "string") {
+        out += event.delta;
+      } else if (Array.isArray(event?.candidates?.[0]?.content?.parts)) {
+        for (const p of event.candidates[0].content.parts) {
+          if (!p.thought && typeof p.text === "string") out += p.text;
+        }
+      }
+    }
+    return out;
   }
 
   async function session(id,{recoverNewView = true} = {}) {
@@ -539,11 +531,13 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
           input: record.input,
           materials:(record.materials??[]).map(({ownerId,...ref})=>ref),
           status: result.status,
+          phase: current ? record.phase : undefined,
           error: result.error,
           ...(record.failedModel && {failedModel:record.failedModel}),
           hasWork: current ? hasFileWork(record) : !!record.hasWork,
           mode: record.singleModel ? "one" : "cothink",
           finalText,
+          ...(current && !finalText ? (() => { const s = extractStreamingText(current); return s ? { streamingText: s } : {}; })() : {}),
           resultRevision: current ? fileResultRevision({...record,status:result.status,error:result.error},finalText) : record.resultRevision,
           canFork: result.status === "completed" && !!finalText && branch.some(entry =>
             entry.type === "custom_message" && entry.customType === "cothink-task-status" && entry.details?.taskId === taskId),
@@ -646,7 +640,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     }
     const rows = [], workspaceRows = new Map();
     const needle = query.trim().toLocaleLowerCase();
-    const prompts = new Set([...extensionPrompts.values()].map(prompt => prompt.sessionId));
+    const prompts = extensionBridge.promptSessionIds();
     const attentionRank = {running:1,unread:2,needs_attention:3};
     const archiveMatches = value => archived === "all" || (archived === "archived") === !!value;
     for (const id of new Set([...infos.map(i=>i.id), ...holders.keys()])) {
@@ -710,7 +704,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
         const sources = [{text:title,taskId:null,field:"title"}, ...(!error ? turns.flatMap(t=>[
           {text:t.input,taskId:t.id,field:"input"}, {text:t.finalText,taskId:t.id,field:"finalText"}]) : [])];
         let match = sources.find(m=>m.text?.toLocaleLowerCase().includes(needle));
-        if (!error) {
+        if (!match && !error) {
           for(const turn of turns) {
             if(!turn.hasWork)continue;
             try {
@@ -752,10 +746,37 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
   async function releaseHolder(id) {
     const holder = holders.get(id);
     if (!holder) return;
-    if (holder.opening) await holder.opening;
+    if (holder.opening) await holder.opening.catch(() => {});
     await holder.runtime?.dispose();
     holder.writer?.release();
     holders.delete(id);
+    extensionBridge.clearSession(id);
+  }
+  let evictingHolders = false;
+  async function evictIdleHolders(keepId) {
+    if (evictingHolders || holders.size <= MAX_IDLE_HOLDERS) return;
+    evictingHolders = true;
+    try {
+      await writeSelection(async () => {
+        if (holders.size <= MAX_IDLE_HOLDERS) return;
+        const now = Date.now();
+        const candidates = [...holders.entries()]
+          .filter(([id, h]) =>
+            id !== keepId &&
+            h.persisted &&
+            !h.opening &&
+            now - (h.lastUsedAt ?? 0) >= 1000 &&
+            active?.sessionId !== id &&
+            extensionCommand?.sessionId !== id)
+          .sort((a, b) => (a[1].lastUsedAt ?? 0) - (b[1].lastUsedAt ?? 0));
+        while (holders.size > MAX_IDLE_HOLDERS && candidates.length) {
+          const [victimId] = candidates.shift();
+          try { await releaseHolder(victimId); }
+          catch { break; }
+        }
+      });
+    } catch { /* Best-effort idle eviction. */ }
+    finally { evictingHolders = false; }
   }
   function readSessionHomeOrigin(manager) {
     return manager.getBranch().find(e=>e.type==="custom"&&e.customType==="cothink-home-origin")?.data?.draftId;
@@ -865,7 +886,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
   }
   async function bootstrap() {
     const config = loadConfig(home),
-      catalog = await createModelRuntime(home),
+      { providers, models } = await catalogService.bootstrapCatalog(),
       notes = releaseNotes();
     try {
       notes.unread = !releaseNotesSeen(home, notes.version);
@@ -892,23 +913,8 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
       shutdown: shutdownState(),
       teams: (config?.teams ?? []).map(publicTeam),
       currentTeamId: config?.lastUsedTeamId ?? null,
-      providers: catalog.getProviders().map((p) => ({
-        id: p.id,
-        name: p.name ?? p.id,
-        configured: catalog.hasConfiguredAuth(p.id),
-        authKind: !catalog.hasConfiguredAuth(p.id) ? null
-          : catalog.isUsingOAuth(p.id) ? "oauth"
-          : catalog.getProviderAuthStatus(p.id)?.source === "environment" ? "environment"
-          : p.auth?.apiKey ? "api_key" : "configured",
-        oauth: !!p.auth?.oauth?.login,
-        apiKey: !!p.auth?.apiKey?.login,
-      })),
-      models: await Promise.all(
-        catalog
-          .getModels()
-          .filter((m) => !m.type || m.type === "chat")
-          .map(model=>projectModelFacts(catalog,{provider:model.provider,modelId:model.id,thinkingLevel:DEFAULT_THINKING_LEVEL})),
-      ),
+      providers,
+      models,
       sessions: page.items,
       sessionsCursor: page.nextCursor,
       projects: page.projects,
@@ -1183,7 +1189,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
           onProgress: (event) => {
             live.set(event.task.record.id, event.task);
             resolveReady({ taskId: event.task.record.id, sessionId });
-            emit();
+            emitProgress({ scope: "session", sessionId, taskId: event.task.record.id });
           },
         });
         // Preparation may durably fail before the first progress callback.
@@ -1197,36 +1203,52 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
       } catch (error) {
         rejectReady(error);
       } finally {
+        const finishedTask = live.get(state.taskId);
+        const source = finishedTask?.record;
+        const shouldAutoContinue =
+          !closed && !shuttingDown && !state.abort.signal.aborted &&
+          source?.constraints?.allowFileContinuation === true && source.projectOperation &&
+          source.operationAuthorization?.kind !== "file_continuation" && !source.cancelRequestedAt &&
+          source.status === "outcome_unknown";
+        if (shouldAutoContinue) continuing = true;
         if (active === state) active = null;
         cancelExtensionPrompts(sessionId);
         clearInterval(state.timer);
-        emit();
+        if (progressEmitTimer) { clearTimeout(progressEmitTimer); progressEmitTimer = null; pendingProgressMeta = null; }
+        // Evict settled terminal tasks from live map to prevent unbounded memory growth.
+        if (finishedTask && !finishedTask.recovery &&
+            !["running", "preparing", "cancelling", "stop_unknown"].includes(taskDisplayStatus(finishedTask.record))) {
+          live.delete(state.taskId);
+        }
+        emit({ scope: "all", sessionId, taskId: state.taskId });
         // The old root has drained and released the ordinary submit seat. A
         // visible, frozen one-use choice may now enter that same submit path.
-        if(!closed&&!shuttingDown&&!state.abort.signal.aborted){
-          const source=live.get(state.taskId)?.record;
-          if(source?.constraints?.allowFileContinuation===true&&source.projectOperation&&
-            source.operationAuthorization?.kind!=='file_continuation'&&!source.cancelRequestedAt&&
-            source.status==='outcome_unknown'){
-            try{
-              const facts=await inspectContinuation({sessionId,sourceRootTaskId:source.id});
-              if(facts.eligible)await continueFileWork({sessionId,sourceRootTaskId:source.id,draft:facts.draft,
-                submissionId:source.fileContinuationIntent?.submissionId??randomUUID(),protocolVersion:unifiedProtocol,
-                expectedRevision:facts.revision,expectedFormalVersion:facts.formalVersion},'preauthorized_once');
-            }catch(error){
-              source.fileContinuationError=error.message;
-              try{live.get(source.id)?.save();taskCache.delete(source.id);}catch{}
-              emit();
-            }
+        if (shouldAutoContinue) {
+          try {
+            const facts = await inspectContinuation({ sessionId, sourceRootTaskId: source.id });
+            if (facts.eligible) await continueFileWork({ sessionId, sourceRootTaskId: source.id, draft: facts.draft,
+              submissionId: source.fileContinuationIntent?.submissionId ?? randomUUID(), protocolVersion: unifiedProtocol,
+              expectedRevision: facts.revision, expectedFormalVersion: facts.formalVersion }, "preauthorized_once");
+          } catch (error) {
+            source.fileContinuationError = error.message;
+            try {
+              if (finishedTask) finishedTask.save();
+              else writePrivateJson(join(home, "tasks", source.id + ".json"), source);
+              taskCache.delete(source.id);
+            } catch {}
+            emit({ scope: "session", sessionId, taskId: source.id });
+          } finally {
+            continuing = false;
+            emit({ scope: "bootstrap" });
           }
         }
       }
     })();
-    state.timer = setInterval(emit, 250);
+    state.timer = setInterval(() => emit({ scope: "session", sessionId, taskId: state.taskId }), 1000);
     state.timer.unref();
     return ready;
   }
-  async function usableRoster(id,config=loadConfig(home),getCatalog=()=>createModelRuntime(home),requireAll=true) {
+  async function usableRoster(id,config=loadConfig(home),getCatalog=()=>catalogService.getRuntime(),requireAll=true) {
     const roster=config?.teams?.find(t=>t.id===id);
     if(!roster)return null;
     try {
@@ -1287,8 +1309,8 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
         } else {
           change = args.change;
           if (!change || typeof change !== "object" || Array.isArray(change) ||
-              Object.keys(change).length !== 1 || !["name","defaultRosterId","archived"].some(key => Object.hasOwn(change,key)))
-            throw Error("项目 Team 每次只接受名称、默认阵容或归档状态的一项变更。");
+              Object.keys(change).length !== 1 || !["name","defaultRosterId","archived","avatarId"].some(key => Object.hasOwn(change,key)))
+            throw Error("项目 Team 每次只接受名称、头像、默认阵容或归档状态的一项变更。");
           if (Object.hasOwn(change,"defaultRosterId")) {
             if (active || management)
               throw workspaceError("WORKSPACE_CONFLICT","当前任务或设置尚未结束；默认阵容未保存。",current);
@@ -1352,18 +1374,15 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
       return operation.promise;
     }
     if(name==="settings.inspectExecution"){
-      if(active||management)throw Error("当前任务或设置尚未结束，请先等待。");
+      if(active||management||oauthBusy())throw Error("当前任务或设置尚未结束，请先等待。");
       management=true;
       return inspectExecution({probe:args.probe===true}).finally(()=>{management=false;emit();});
     }
     if(name==="extension.respond") {
-      const prompt=extensionPrompts.get(args.promptId);
-      if(!prompt||prompt.sessionId!==args.sessionId)throw Error("插件提示已结束或不属于此会话。");
-      if(!args.cancelled && ((prompt.kind==="select"&&!prompt.options.includes(args.value))||(prompt.kind==="input"&&typeof args.value!=="string")||(prompt.kind==="confirm"&&typeof args.value!=="boolean")))throw Error("插件提示回复无效。");
-      prompt.finish(args.value,args.cancelled===true);return {answered:true};
+      return extensionBridge.respond(args);
     }
     if (["extension.commands", "extension.command", "extension.reload"].includes(name)) {
-      if (active || management) throw Error("当前任务或设置尚未结束；插件操作不自动排队。");
+      if (active || management || oauthBusy()) throw Error("当前任务或设置尚未结束；插件操作不自动排队。");
       const {sessionId, input} = args;
       management = true;
       const command = {sessionId, abort: new AbortController()};
@@ -1381,8 +1400,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
             .map(c => ({name: c.name, description: c.description ?? ""}));
         }
         if (name === "extension.reload") {
-          for (const [key, status] of extensionStatuses)
-            if (status.sessionId === sessionId) extensionStatuses.delete(key);
+          extensionBridge.clearStatuses(sessionId);
           await rt.session.reload();
         } else {
           if (typeof input !== "string" || !/^\/[^\s]+(?:[ \t][^\n]*)?$/.test(input))
@@ -1447,8 +1465,8 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
       if (args.purpose!==undefined && args.purpose!=="execution") throw Error("目录检查用途无效。");
       return inspectGuiProject(home,args.path,loadConfig(home)?.work);
     }
-    if (name === "project.browse") return browseProjectFolders(args.path);
-    if (name === "project.mkdir") return makeProjectFolder(args);
+    if (name === "project.browse") return browseProjectFolders(args.path, home);
+    if (name === "project.mkdir") return makeProjectFolder(args, home);
     if (name === "project.prepare") {
       if (args.action==="query") return prepareGuiProject(home,args);
       if (!["confirm","finish"].includes(args.action) || !isWorkspaceId(args.sessionId) || !isWorkspaceId(args.sourceTaskId))
@@ -1476,28 +1494,51 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     if (["workspace.create","workspace.update","workspace.delete","workspace.bind","workspace.rebind"].includes(name))
       return manageWorkspace(name,args);
     if (name === "session.view") {
-      const {sessionId,expectedViewRevision,opened,anchor,seen} = args;
-      const fields = ["sessionId","expectedViewRevision","opened","anchor","seen"];
-      if (Object.keys(args).some(key => !fields.includes(key)) || !isWorkspaceId(sessionId) ||
-          !Number.isSafeInteger(expectedViewRevision) || expectedViewRevision < 0 ||
-          opened !== undefined && opened !== true || opened === undefined && anchor === undefined && seen === undefined ||
-          anchor != null && (Object.keys(anchor).length !== 3 || !isWorkspaceId(anchor.taskId) ||
-            !["input","result"].includes(anchor.part) || !Number.isFinite(anchor.offsetPx) || anchor.offsetPx < 0 || anchor.offsetPx > 2048) ||
-          seen !== undefined && (!seen || Object.keys(seen).length !== 2 || !isWorkspaceId(seen.taskId) ||
-            typeof seen.resultRevision !== "string" || !/^[a-f0-9]{64}$/.test(seen.resultRevision)))
-        throw Error("阅读状态参数无效。");
-      const readable = await session(sessionId,{recoverNewView:false});
-      if (readable.navigationError || !readable.view)
-        throw sessionStateError("SESSION_STATE_UNAVAILABLE",readable.navigationError ?? readable.selectionError);
-      if (anchor && !readable.turns.some(turn => turn.taskId === anchor.taskId &&
-          (anchor.part === "input" || turn.resultRevision)))
-        throw sessionStateError("VIEW_CONFLICT","阅读位置已不在当前分支，请刷新后重新定位。");
-      if (seen && !readable.turns.some(turn => turn.taskId === seen.taskId && turn.resultRevision === seen.resultRevision))
-        throw sessionStateError("VIEW_CONFLICT","所见结果已变化，请刷新后阅读当前版本。");
-      const saved = writeSessionViewState(home,{sessionId,expectedViewRevision,opened,anchor,seen,
-        baseline:readable.view.initialized ? {} : readable.view.seenResults});
-      emit();
-      return {sessionId,viewRevision:saved.viewRevision,view:saved.view};
+      return writeSelection(async () => {
+        const {sessionId,expectedViewRevision,opened,anchor,seen} = args;
+        const fields = ["sessionId","expectedViewRevision","opened","anchor","seen"];
+        if (Object.keys(args).some(key => !fields.includes(key)) || !isWorkspaceId(sessionId) ||
+            !Number.isSafeInteger(expectedViewRevision) || expectedViewRevision < 0 ||
+            opened !== undefined && opened !== true || opened === undefined && anchor === undefined && seen === undefined ||
+            anchor != null && (Object.keys(anchor).length !== 3 || !isWorkspaceId(anchor.taskId) ||
+              !["input","result"].includes(anchor.part) || !Number.isFinite(anchor.offsetPx) || anchor.offsetPx < 0 || anchor.offsetPx > 2048) ||
+            seen !== undefined && (!seen || Object.keys(seen).length !== 2 || !isWorkspaceId(seen.taskId) ||
+              typeof seen.resultRevision !== "string" || !/^[a-f0-9]{64}$/.test(seen.resultRevision)))
+          throw Error("阅读状态参数无效。");
+        const readable = await session(sessionId,{recoverNewView:false});
+        if (readable.navigationError || !readable.view)
+          throw sessionStateError("SESSION_STATE_UNAVAILABLE",readable.navigationError ?? readable.selectionError);
+        if (anchor && !readable.turns.some(turn => turn.taskId === anchor.taskId &&
+            (anchor.part === "input" || turn.resultRevision)))
+          throw sessionStateError("VIEW_CONFLICT","阅读位置已不在当前分支，请刷新后重新定位。");
+        if (seen && !readable.turns.some(turn => turn.taskId === seen.taskId && turn.resultRevision === seen.resultRevision))
+          throw sessionStateError("VIEW_CONFLICT","所见结果已变化，请刷新后阅读当前版本。");
+        const saved = writeSessionViewState(home,{sessionId,expectedViewRevision,opened,anchor,seen,
+          baseline:readable.view.initialized ? {} : readable.view.seenResults});
+        emit({ scope: "session", sessionId });
+        return {sessionId,viewRevision:saved.viewRevision,view:saved.view};
+      });
+    }
+    if (name === "session.delete") {
+      if (!args || Object.keys(args).some((k) => k !== "sessionId") || !isWorkspaceId(args.sessionId))
+        throw sessionStateError("INVALID_ID", "删除对话参数无效。");
+      return writeSelection(async () => {
+        const infos = await summaries();
+        const info = infos.find((s) => s.id === args.sessionId) ?? null;
+        if (!info && !holders.has(args.sessionId))
+          throw sessionStateError("SESSION_NOT_FOUND", "对话不存在或已删除。");
+        const removed = await deleteSingleConversation(home, args.sessionId, info, {
+          holders,
+          busySessions: [active?.sessionId, extensionCommand?.sessionId].filter(Boolean),
+          signature,
+          releaseHolder,
+        });
+        for (const [tid, entry] of taskCache) {
+          if (entry.value?.sessionId === args.sessionId) { taskCache.delete(tid); fileListCache.delete(tid); }
+        }
+        emit({ scope: "all", sessionId: args.sessionId });
+        return removed;
+      });
     }
     if (["session.archive", "session.pin", "session.close"].includes(name)) {
       return writeSelection(async () => {
@@ -1775,28 +1816,37 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     }
 
     if (
-      ["team.save", "team.remove", "provider.save", "settings.work", "settings.builtinSkills", "settings.localSkills"].includes(
+      ["team.save", "team.update", "team.remove", "provider.save", "provider.remove", "settings.work", "settings.builtinSkills", "settings.localSkills"].includes(
         name,
       )
     ) {
-      if (active || management)
+      if (active || management || oauthBusy())
         throw Error("当前任务或设置尚未结束，请先取消或等待。");
       management = true;
       try {
         let result;
         if (name === "team.save")
           result = publicTeam(await saveGuiTeam(home, args));
+        if (name === "team.update")
+          result = publicTeam(await updateGuiTeam(home, args));
         if (name === "team.remove") {
-          const manager = await reader(args.sessionId);
-          removeGuiTeam(
-            home,
-            args.teamId,
-            readSessionTeam(manager.getBranch()),
-          );
+          const currentTeam = args.sessionId
+            ? readSessionTeam((await reader(args.sessionId)).getBranch())
+            : null;
+          removeGuiTeam(home, args.teamId, currentTeam);
           result = { removed: true };
         }
         if (name === "provider.save") {
+          await authRefresh;
           result = await saveGuiProvider(home, args);
+          catalogService.invalidate();
+          await refreshLoadedCatalogs();
+          authRefreshError=null;
+        }
+        if (name === "provider.remove") {
+          await authRefresh;
+          result = await removeGuiProvider(home, args);
+          catalogService.invalidate();
           await refreshLoadedCatalogs();
           authRefreshError=null;
         }
@@ -1806,7 +1856,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
           if(Object.keys(args).some(k=>k!=='builtinSkills'))throw Error('内置技能设置参数无效。');
           result=saveGuiBuiltinSkills(home,args.builtinSkills);
         }
-        emit();
+        emit({ scope: "bootstrap" });
         return result;
       } finally {
         management = false;
@@ -1821,9 +1871,10 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     }).map(task=>task.record.id);
     if(active && !taskRefs.includes(active.taskId)) taskRefs.push(active.taskId);
     const authPending=oauthBusy();
-    return {requested:shuttingDown, settled:shuttingDown && !drainPromise && !shutdownError && !management &&
+    return {requested:shuttingDown, settled:shuttingDown && !drainPromise && !shutdownError && !management && !continuing &&
       !authPending && !executionInspection && !metadataInspection && !pendingProbeCleanup && !extensionCommand && !uploads.size && !taskRefs.length,
       reason:shutdownError || (taskRefs.length ? "任务停止尚未确认，请核对已保存状态。" :
+        continuing ? "自动续作正在收尾。" :
         authPending ? "认证操作仍在收尾。" : executionInspection ? "执行检查仍在收尾。" : metadataInspection ? "模型能力核对仍在收尾。" :
         pendingProbeCleanup ? "执行探针清理尚未确认。" : management ? "设置仍在保存。" : null), taskRefs};
   }
@@ -1867,6 +1918,7 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     try { for (const id of [...holders.keys()]) await releaseHolder(id); }
     catch(error) {shutdownError=safe(error.message);emit();throw error;}
     closed = true;
+    if (progressEmitTimer) { clearTimeout(progressEmitTimer); progressEmitTimer = null; }
     unsubscribeUpdates(); updates.close(); listeners.clear();
   }
   const wrap =
@@ -1876,8 +1928,9 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
         return safe(await fn(...args));
       } catch (error) {
         const secrets = [
-          ...secretValues(home),
-          ...(args[1]?.apiKey ? [args[1].apiKey] : []),
+          ...catalogService.secrets(),
+          ...(typeof args[1]?.apiKey === "string" && args[1].apiKey.length > 3 ? [args[1].apiKey] : []),
+          ...(args[0] === "oauth.respond" && typeof args[1]?.value === "string" && args[1].value.length > 3 ? [args[1].value] : []),
         ];
         throw Object.assign(new Error(redact(error.message, secrets)), {
           code: error.code,
@@ -1901,6 +1954,23 @@ export async function createGuiController({ home, cwd = process.cwd(), suggested
     },
     checkForUpdates,
     session: wrap(session),
+    exportSession: async (id, format = "markdown") => {
+      try {
+        const data = await session(id, { recoverNewView: false });
+        return exportGuiSession(safe(data), format);
+      } catch (error) {
+        throw Object.assign(Error(safe(error.message)), { code: error.code, status: error.status });
+      }
+    },
+    health: wrap(() => ({
+      ok: !closed && !shuttingDown,
+      version: releaseNotes().version,
+      installation,
+      activeHolders: holders.size,
+      activeLiveTasks: live.size,
+      taskCacheSize: taskCache.size,
+      shutdown: shutdownState(),
+    })),
     sessionCreation: wrap(sessionCreation),
     sessions: wrap(sessions),
     task: wrap(async (id) => {

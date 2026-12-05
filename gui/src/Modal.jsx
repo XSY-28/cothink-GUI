@@ -1,15 +1,17 @@
 import React, { useEffect, useRef } from "react";
 export function Modal({ title, onClose, children, wide = false, className = "", returnFocusTo }) {
   const dialog = useRef(null),
-    close = useRef(onClose);
+    close = useRef(onClose),
+    returnFocusRef = useRef(returnFocusTo);
   close.current = onClose;
+  returnFocusRef.current = returnFocusTo;
   useEffect(() => {
     const previous = document.activeElement,
       node = dialog.current;
     const focusables = () =>
       [
         ...node.querySelectorAll(
-          'button,input:not([type="hidden"]),select,textarea,a[href],summary,[tabindex="0"]',
+          'button,input:not([type="hidden"]),select,textarea,a[href],summary,iframe,[tabindex="0"]',
         ),
       ].filter((n) => {
         if (
@@ -73,7 +75,7 @@ export function Modal({ title, onClose, children, wide = false, className = "", 
       node.removeEventListener("keydown", key);
       document.removeEventListener("keydown", orphanedKey);
       const fallback = document.querySelector(".conversation-picker-trigger");
-      const target = returnFocusTo?.() ?? previous;
+      const target = returnFocusRef.current?.() ?? previous;
       if (target?.isConnected && target.getClientRects().length && !target.closest("[inert]"))
         target.focus();
       else if (!fallback?.closest("[inert]")) fallback?.focus();

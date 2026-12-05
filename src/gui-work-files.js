@@ -1,13 +1,11 @@
 import {resolveDelivery,resolveDeliveryEvidence,resolveOwnedTasks} from "./project-delivery.js";
 import {realpathSync,lstatSync,mkdirSync,mkdtempSync,writeFileSync,renameSync,rmSync} from "node:fs";
 import {resolve,join,relative,isAbsolute,dirname,basename} from "node:path";
-import {execFile} from "node:child_process";
-import {promisify} from "node:util";
+import {spawn} from "node:child_process";
 import {createVersioning,inScope} from "./versioning.js";
 import {taskOutputRefs} from "./gui-projection.js";
 import {readTask} from "./task.js";
 import {FILE_LIMITS,snapshot,readFixedBlob,regular,reject,validateFilePath} from "./gui-file-content.js";
-const exec=promisify(execFile);
 
 export async function withGuiWork(home, record, fn) {
   const delivery=resolveDeliveryEvidence(home,record);
@@ -116,7 +114,11 @@ export async function revealGuiDirectory(path) {
       : process.platform === "win32"
         ? "explorer.exe"
         : "xdg-open";
-  await exec(command, [path]);
+  await new Promise((yes, no) => {
+    const child = spawn(command, [path], { stdio: "ignore", detached: true, windowsHide: true });
+    child.once("error", () => no(Error("无法在系统文件管理器中打开此目录，请手动前往查看。")));
+    child.once("spawn", () => { child.unref(); yes(); });
+  });
   return { path };
 }
 

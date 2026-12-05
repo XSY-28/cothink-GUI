@@ -10,6 +10,7 @@ import {
   createTeamConfig,
   normalizeTeamName,
   removeTeam,
+  updateTeam,
 } from "./teams.js";
 import { privateDirectory } from "./storage.js";
 import {normalizeThinkingPreference} from "./thinking.js";
@@ -17,8 +18,9 @@ export {validateThinkingModels as validateGuiThinking} from "./thinking.js";
 export { saveGuiBuiltinSkills, saveGuiLocalSkills } from "./gui-skills.js";
 
 export async function saveGuiTeam(home, { name, main, secondary }) {
+  if (!Array.isArray(secondary) || !secondary.length) throw Error("请配置至少一个副模型。");
   main = {...main, thinkingLevel:normalizeThinkingPreference(main?.thinkingLevel)};
-  secondary = secondary.map(ref=>({...ref,thinkingLevel:normalizeThinkingPreference(ref.thinkingLevel)}));
+  secondary = secondary.map(ref=>({...ref,thinkingLevel:normalizeThinkingPreference(ref?.thinkingLevel)}));
   const team = {
     id: randomUUID(),
     name: normalizeTeamName(name),
@@ -27,7 +29,6 @@ export async function saveGuiTeam(home, { name, main, secondary }) {
   };
   const runtime = await createModelRuntime(home);
   validateConfig({formatVersion:2,main,secondary});
-  if (!secondary.length) throw Error("请配置至少一个副模型。");
   for (const ref of [main,...secondary]) {
     const model=await projectModelFacts(runtime,ref);
     if (!model.available) throw Object.assign(Error(model.unavailableReason),{code:model.unavailableCode});
@@ -44,6 +45,25 @@ export async function saveGuiTeam(home, { name, main, secondary }) {
           ),
   );
   return team;
+}
+export async function updateGuiTeam(home, { teamId, id, name, main, secondary }) {
+  const targetId = teamId ?? id;
+  if (typeof targetId !== "string" || !targetId) throw Error("请选择要修改的阵容。");
+  if (!Array.isArray(secondary) || !secondary.length) throw Error("请配置至少一个副模型。");
+  main = { ...main, thinkingLevel: normalizeThinkingPreference(main?.thinkingLevel) };
+  secondary = secondary.map(ref => ({ ...ref, thinkingLevel: normalizeThinkingPreference(ref?.thinkingLevel) }));
+  const normalizedName = normalizeTeamName(name);
+  const runtime = await createModelRuntime(home);
+  validateConfig({ formatVersion: 2, main, secondary });
+  for (const ref of [main, ...secondary]) {
+    const model = await projectModelFacts(runtime, ref);
+    if (!model.available) throw Object.assign(Error(model.unavailableReason), { code: model.unavailableCode });
+  }
+  const updated = updateConfig(home, (current) => {
+    if (current?.formatVersion !== 3) throw Error("请先保存阵容。");
+    return updateTeam(current, { id: targetId, name: normalizedName, main, secondary });
+  });
+  return updated.teams.find((t) => t.id === targetId);
 }
 export function removeGuiTeam(home, teamId, currentTeam) {
   return updateConfig(home, (c) =>
@@ -63,7 +83,7 @@ export function saveGuiWork(home, work) {
     return { ...c, work: structuredClone(work) };
   }).work;
 }
-export { saveGuiProvider } from "./gui-provider-settings.js";
+export { saveGuiProvider, removeGuiProvider } from "./gui-provider-settings.js";
 const authPromptMessages = {
   text:"请输入服务商要求的内容。",
   secret:"请输入服务商要求的密钥。",
@@ -346,7 +366,7 @@ export async function inspectGuiExecution(home, {probe = false, runDocker = runL
       "--user",`${process.getuid?.()??1000}:${process.getgid?.()??1000}`,
       "--memory",String(limits.memoryBytes),"--memory-swap",String(limits.memoryBytes),
       "--cpus",String(limits.cpus),"--pids-limit",String(limits.pids),
-      "--entrypoint","/usr/local/bin/node",facts.imageId,"-e","process.exit(0)"]);
+      "--entrypoint","node",facts.imageId,"-e","process.exit(0)"]);
     await docker(["start","--attach",name]);
     const state = await docker(["container","inspect","--format","{{.State.Status}} {{.State.ExitCode}}",name]);
     passed = state === "exited 0";

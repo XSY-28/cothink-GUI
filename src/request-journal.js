@@ -7,18 +7,26 @@ function pathFor(home, id) {
   return join(home, "requests", id + ".events.jsonl");
 }
 
-// One fsync per event preserves the existing durability guarantee without
-// serializing, redacting or rewriting the entire growing history each time.
+// Write synchronously into the OS page cache for SIGKILL recovery, while batching
+// costly physical fsyncs across streaming chunks so the Node event loop never stalls.
 export function createRequestJournal(home, request) {
   let fd = openSync(pathFor(home, request.id), "wx", 0o600), sequence = 0;
+  let lastSyncAt = 0, dirtySinceSync = 0;
+  const sync = () => {
+    if (fd === undefined || !dirtySinceSync) return;
+    fsyncSync(fd);
+    lastSyncAt = Date.now();
+    dirtySinceSync = 0;
+  };
   const close = () => {
     if (fd !== undefined) {
       const value = fd;
       fd = undefined;
+      try { if (dirtySinceSync) fsyncSync(value); } catch {}
       closeSync(value);
     }
   };
-  const write = (row) => {
+  const write = (row, { forceSync = false } = {}) => {
     if (fd === undefined) throw new Error("请求事件日志已关闭；禁止追加或重发");
     try {
       const bytes = Buffer.from(JSON.stringify(row) + "\n");
@@ -27,16 +35,25 @@ export function createRequestJournal(home, request) {
         if (!count) throw new Error("请求事件日志写入未取得进展");
         offset += count;
       }
-      fsyncSync(fd);
+      dirtySinceSync++;
+      if (forceSync || dirtySinceSync >= 64 || Date.now() - lastSyncAt >= 500) {
+        sync();
+      }
     } catch (error) {
       // A partial row must never be followed by another append.
-      try { close(); } catch {}
+      try {
+        if (fd !== undefined) { const value = fd; fd = undefined; closeSync(value); }
+      } catch {}
       throw error;
     }
   };
-  write({ type: "header", version: 1, requestId: request.id, taskId: request.taskId });
+  write({ type: "header", version: 1, requestId: request.id, taskId: request.taskId }, { forceSync: true });
   return {
-    append(event) { write({ sequence: sequence++, receivedAt: new Date().toISOString(), event }); },
+    append(event) {
+      const critical = Boolean(event?.type && /error|stop|done|tool/i.test(event.type));
+      write({ sequence: sequence++, receivedAt: new Date().toISOString(), event }, { forceSync: critical });
+    },
+    flush: sync,
     close,
   };
 }

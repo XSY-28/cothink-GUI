@@ -107,6 +107,12 @@
     "src/conversation.js",
     "src/final-answer.js",
     "src/gui-controller.js",
+    "src/gui-extension-bridge.js",
+    "src/gui-catalog-service.js",
+    "src/gui-session-export.js",
+    "src/gui-task-index.js",
+    "src/gui-server-http.js",
+    "src/pi-secrets.js",
     "src/gui-file-actions.js",
     "src/gui-material-actions.js",
     "src/gui-turn-options.js",
@@ -177,12 +183,12 @@
     "build:gui": "vite build --config gui/vite.config.js",
     "gui": "node bin/cothink.js gui",
     "test:gui": "node --test test/gui-*.test.js",
-    "test:visual": "node --test test/visual-bench*.test.js test/visual-preview.test.js test/visual-workflow.test.js",
+    "test:visual": "node --test test/visual-bench*.test.js test/visual-preview.test.js test/visual-workflow.test.js test/visual-supplement.test.js",
     "build:handoff": "node scripts/build-project-handoff.mjs",
     "test:desktop": "node --test test/desktop-host.test.js",
     "pack:desktop": "node scripts/pack-desktop.mjs",
     "test:desktop-app": "node --test test/desktop-app.test.js",
-    "test:app": "node --test --test-concurrency=1 test/desktop-*.test.js test/unified-*.test.js test/builtin-skills.test.js test/builtin-skills-project-capabilities.test.js test/context-management.test.js test/context-management-lineage.test.js",
+    "test:app": "node --test --test-concurrency=1 test/ci-candidate.test.js test/final-polish-regressions.test.js test/desktop-*.test.js test/unified-*.test.js test/builtin-skills.test.js test/builtin-skills-project-capabilities.test.js test/context-management.test.js test/context-management-lineage.test.js test/native-remote.test.js test/project-review-identity.test.js test/project-saved-input.test.js test/project-visual-revision.test.js test/request-quiesce.test.js test/restored-worker-lineage.test.js test/restored-worker-proof.test.js test/review-preparation-material.test.js test/settled-request-facts.test.js test/stopped-member-draft.test.js",
     "build:skills": "node scripts/build-builtin-skills.mjs"
   },
   "dependencies": {
@@ -207,7 +213,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/XSY-28/cothink-gui-workspace.git"
+    "url": "git+https://github.com/XSY-28/cothink-GUI.git"
   },
   "description": "Multi-model team collaboration for answers and coding, built on Pi.",
   "devDependencies": {

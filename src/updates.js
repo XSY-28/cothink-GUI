@@ -90,6 +90,7 @@ export function createUpdateService({home, currentVersion = installedVersion(), 
       requestAbort.signal.addEventListener('abort',()=>reject(Error(timedOut ? 'timeout' : 'closed')), {once:true});
     });
     timer = setTimeout(()=>{timedOut=true;requestAbort.abort();},5000);
+    timer.unref?.();
     const request = (async()=>{
       const response = await fetchImpl(endpoint, {method:'GET',redirect:'error',credentials:'omit',
         headers:{Accept:'application/json'},signal:requestAbort.signal});

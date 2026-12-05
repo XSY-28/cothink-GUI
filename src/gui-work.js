@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { realpathSync, readFileSync, lstatSync, statSync, accessSync, constants, readdirSync, mkdirSync, rmdirSync } from "node:fs";
-import { resolve, join, isAbsolute, dirname } from "node:path";
+import { resolve, join, isAbsolute, dirname, relative } from "node:path";
 import { createVersioning } from "./versioning.js";
 import { inspectGuiPreparation, inspectGuiGitChanges, protectedGuiProjectPath } from "./gui-project-preparation.js";
 import { workspaceError, workspaceForProject } from "./gui-workspace-state.js";
@@ -42,21 +42,42 @@ export function inspectTeamFolder(home,path) {
   }
 }
 
-export function browseProjectFolders(input) {
+function isInsidePath(root, target) {
+  if (!root || !target) return false;
+  let canonRoot, canonTarget;
+  try { canonRoot = realpathSync(resolve(root)); } catch { canonRoot = resolve(root); }
+  try { canonTarget = realpathSync(resolve(target)); } catch { canonTarget = resolve(target); }
+  const rel = relative(canonRoot, canonTarget);
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\"));
+}
+
+function hasHiddenSegment(path, base = homedir()) {
+  const rel = relative(resolve(base), resolve(path));
+  if (!rel || isAbsolute(rel) || rel.startsWith("..")) return false;
+  return rel.split(/[\\/]/).some(part => part.startsWith("."));
+}
+
+export function browseProjectFolders(input, home) {
   const path = inspectWorkspaceProject(input ?? homedir());
+  if ((home && isInsidePath(home, path)) || hasHiddenSegment(path))
+    throw Error("不能在受保护或隐藏目录中浏览项目文件夹。");
   const folders = readdirSync(path,{withFileTypes:true}).filter(entry => !entry.name.startsWith(".") &&
     (entry.isDirectory() || entry.isSymbolicLink() && inspectGuiDirectory(join(path,entry.name)).directoryAvailable))
     .map(entry => ({name:entry.name,path:join(path,entry.name)})).sort((a,b) => a.name.localeCompare(b.name));
   return {path,parent:dirname(path)===path?null:dirname(path),folders};
 }
 
-export function makeProjectFolder({parent,name}) {
+export function makeProjectFolder({parent,name}, home) {
   if (typeof parent!=="string" || typeof name!=="string" || !name.trim() || name!==name.trim() ||
       /[\x00-\x1f\x7f\\/:]/.test(name) || /[. ]$/.test(name))
     throw Error("请输入一个新文件夹名称。");
   if (name.startsWith(".")) throw Error("浏览器选择器不创建隐藏文件夹，请使用不以点开头的名称。");
   if (inspectWorkspaceProject(parent)!==parent) throw Error("父目录已改变，请重新浏览。");
+  if ((home && isInsidePath(home, parent)) || hasHiddenSegment(parent))
+    throw Error("不能在受保护或隐藏目录中新建文件夹，请选择其他父目录。");
   const path = join(parent,name);
+  if (home && isInsidePath(home, path))
+    throw Error("不能在 CoThink 私有数据目录中新建文件夹。");
   try { mkdirSync(path); }
   catch (error) {
     if (error.code==="EEXIST") throw Error("已有同名文件或文件夹，请刷新列表或改名。");
@@ -227,11 +248,17 @@ export async function inspectGuiProject(home, path, work = {}, { includeChanges 
     let checks = work?.checks;
     if (checks === undefined) {
       try {
-        const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-        checks = pkg.scripts?.test ? [{ command: "npm", args: ["test"] }] : [];
+        const pkgPath = resolve(root, "package.json");
+        const pkgStat = lstatSync(pkgPath);
+        if (!pkgStat.isFile() || pkgStat.isSymbolicLink() || pkgStat.size > 1024 * 1024) {
+          checks = [];
+        } else {
+          const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+          checks = pkg?.scripts?.test ? [{ command: "npm", args: ["test"] }] : [];
+        }
       } catch (e) {
-        if (e.code !== "ENOENT") throw e;
-        checks = [];
+        if (e.code === "ENOENT" || e instanceof SyntaxError) checks = [];
+        else throw e;
       }
     }
     let version = head, execution = work?.execution ?? null, error = null;

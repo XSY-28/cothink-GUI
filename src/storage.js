@@ -133,19 +133,6 @@ export function markReleaseNotesSeen(home, version) {
   });
 }
 
-export function saveRun(home, run, secrets = [], beforeCommit = () => {}) {
-  checkId(run.id);
-  validateRunThinking(run);
-  beforeCommit();
-  privateDirectory(home);
-  privateDirectory(join(home, "runs"));
-  writePrivateJson(
-    join(home, "runs", `${run.id}.json`),
-    redact(run, secrets),
-    beforeCommit,
-  );
-}
-
 export function readRun(home, id) {
   checkId(id);
   const run = JSON.parse(
@@ -161,22 +148,6 @@ export function readRun(home, id) {
       if (stage.status === "in_flight") stage.status = "outcome_unknown";
   }
   return run;
-}
-
-/** Only existing directories have a stable identity; missing paths are rejected. */
-export function normalizeCwd(cwd) {
-  let path;
-  try {
-    path = realpathSync(resolve(cwd));
-  } catch (error) {
-    throw problem(
-      "INVALID_CWD",
-      `会话目录不存在或无法读取：${cwd} (${error.code})`,
-    );
-  }
-  if (!statSync(path).isDirectory())
-    throw problem("INVALID_CWD", `会话目录不是目录：${cwd}`);
-  return path;
 }
 
 function validateRunThinking(run) {
@@ -206,261 +177,6 @@ function validateRunThinking(run) {
         `运行 ${run.id} 的思考档位与请求不一致；原文件保留。`,
       );
   }
-}
-
-function validateSession(value, id) {
-  if (
-    !value ||
-    value.id !== id ||
-    !validId(value.id) ||
-    typeof value.createdAt !== "string" ||
-    !Number.isFinite(Date.parse(value.createdAt)) ||
-    typeof value.cwd !== "string" ||
-    !value.cwd.startsWith("/")
-  )
-    throw problem("SESSION_CORRUPT", `会话 ${id} 信息损坏；原文件保留。`);
-  if (typeof value.title !== "string" || !value.title.trim())
-    throw problem("SESSION_CORRUPT", `会话 ${id} 标题为空或损坏；原文件保留。`);
-  if (
-    Object.hasOwn(value, "thinkingLevel") &&
-    !THINKING_LEVELS.includes(value.thinkingLevel)
-  )
-    throw problem("SESSION_CORRUPT", `会话 ${id} 的思考档位损坏；原文件保留。`);
-  return {
-    id: value.id,
-    createdAt: value.createdAt,
-    cwd: value.cwd,
-    title: value.title,
-    ...(Object.hasOwn(value, "thinkingLevel")
-      ? { thinkingLevel: value.thinkingLevel }
-      : {}),
-  };
-}
-
-export function saveSession(home, metadata, beforeCommit = () => {}) {
-  checkId(metadata.id);
-  const value = validateSession(
-    { ...metadata, cwd: normalizeCwd(metadata.cwd) },
-    metadata.id,
-  );
-  beforeCommit();
-  privateDirectory(home);
-  privateDirectory(join(home, "sessions"));
-  writePrivateJson(
-    join(home, "sessions", `${value.id}.json`),
-    value,
-    beforeCommit,
-  );
-}
-
-export function readSession(home, sessionId) {
-  checkId(sessionId);
-  let value;
-  try {
-    value = JSON.parse(
-      readFileSync(join(home, "sessions", `${sessionId}.json`), "utf8"),
-    );
-  } catch (error) {
-    throw problem(
-      "SESSION_CORRUPT",
-      `会话 ${sessionId} 信息缺失或损坏 (${error.code ?? "JSON"})；原文件保留。`,
-    );
-  }
-  return validateSession(value, sessionId);
-}
-
-function scanRuns(home) {
-  let names;
-  try {
-    names = readdirSync(join(home, "runs"));
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
-  return names
-    .filter((name) => name.endsWith(".json"))
-    .map((name) => {
-      let value;
-      try {
-        value = JSON.parse(readFileSync(join(home, "runs", name), "utf8"));
-      } catch {
-        throw problem(
-          "SESSION_CORRUPT",
-          `运行 ${name} 损坏，无法判定会话归属；禁止构造不完整历史，原文件保留。`,
-        );
-      }
-      if (
-        !value ||
-        typeof value !== "object" ||
-        Array.isArray(value) ||
-        !validId(value.id) ||
-        `${value.id}.json` !== name
-      )
-        throw problem(
-          "SESSION_CORRUPT",
-          `运行 ${name} 损坏，无法可信判定归属；原文件保留。`,
-        );
-      // A detached latest turn produces no detectable gap after filtering. Treat
-      // either ownership field as evidence of a session Run, requiring both.
-      if (
-        (Object.hasOwn(value, "sessionId") ||
-          Object.hasOwn(value, "turnIndex")) &&
-        (!validId(value.sessionId) ||
-          !Number.isSafeInteger(value.turnIndex) ||
-          value.turnIndex < 1)
-      )
-        throw problem(
-          "SESSION_CORRUPT",
-          `运行 ${name} 的会话归属与轮序不完整或无效；禁止构造不完整历史，原文件保留。`,
-        );
-      return value;
-    });
-}
-
-function sessionRuns(values, sessionId) {
-  const runs = values
-    .filter((run) => run.sessionId === sessionId)
-    .sort((a, b) => a.turnIndex - b.turnIndex);
-  const turns = new Set();
-  for (const [index, run] of runs.entries()) {
-    validateRunThinking(run);
-    if (
-      !Number.isSafeInteger(run.turnIndex) ||
-      run.turnIndex < 1 ||
-      typeof run.question !== "string" ||
-      !run.question.trim() ||
-      ![
-        "running",
-        "completed",
-        "cancelled",
-        "partial",
-        "failed",
-        "outcome_unknown",
-      ].includes(run.status) ||
-      !Array.isArray(run.stages) ||
-      typeof run.createdAt !== "string" ||
-      !Number.isFinite(Date.parse(run.createdAt))
-    )
-      throw problem(
-        "SESSION_CORRUPT",
-        `会话 ${sessionId} 的运行 ${run.id} 损坏；原文件保留。`,
-      );
-    if (turns.has(run.turnIndex))
-      throw problem(
-        "SESSION_CORRUPT",
-        `会话 ${sessionId} 有重复轮序 ${run.turnIndex}；禁止继续。`,
-      );
-    turns.add(run.turnIndex);
-    if (run.turnIndex !== index + 1)
-      throw problem(
-        "SESSION_CORRUPT",
-        `会话 ${sessionId} 缺少第 ${index + 1} 轮；禁止继续。`,
-      );
-    const names = ["draft", "review", "revision"];
-    if (
-      run.status === "completed" &&
-      (run.stages.length !== 3 ||
-        run.stages.some(
-          (stage, index) =>
-            stage?.name !== names[index] || stage.status !== "completed",
-        ))
-    )
-      throw problem(
-        "SESSION_CORRUPT",
-        `会话 ${sessionId} 的完整运行 ${run.id} 缺少正确的三阶段回复；原文件保留。`,
-      );
-    // Every saved Run is a prefix of the sole discussion path, including failures.
-    // Never coerce malformed text into history or skip a missing intermediate reply.
-    if (
-      run.stages.length > 3 ||
-      run.stages.some(
-        (stage, index) =>
-          !stage ||
-          typeof stage !== "object" ||
-          Array.isArray(stage) ||
-          stage.name !== names[index] ||
-          stage.role !== (index === 1 ? "reviewer" : "main") ||
-          ![
-            "in_flight",
-            "completed",
-            "cancelled",
-            "partial",
-            "failed",
-            "outcome_unknown",
-          ].includes(stage.status) ||
-          (index < run.stages.length - 1 && stage.status !== "completed") ||
-          (stage.response != null &&
-            (typeof stage.response !== "object" ||
-              Array.isArray(stage.response) ||
-              typeof stage.response.text !== "string")) ||
-          (stage.status === "completed" &&
-            (typeof stage.response?.text !== "string" ||
-              !stage.response.text.trim())),
-      )
-    )
-      throw problem(
-        "SESSION_CORRUPT",
-        `会话 ${sessionId} 的运行 ${run.id} 阶段顺序、身份、状态或回复文本损坏；原文件保留。`,
-      );
-    if (run.status === "running") {
-      run.status = "outcome_unknown";
-      run.error = "此轮尚未终结；远端结果未知，不自动重发。";
-    }
-    for (const stage of run.stages) {
-      if (stage.status === "in_flight") stage.status = "outcome_unknown";
-    }
-  }
-  return runs;
-}
-
-export function readSessionRuns(home, sessionId) {
-  readSession(home, sessionId);
-  return sessionRuns(scanRuns(home), sessionId);
-}
-
-export function listSessions(home, { cwd, all = false } = {}) {
-  const directory = all ? undefined : normalizeCwd(cwd ?? process.cwd());
-  let names;
-  try {
-    names = readdirSync(join(home, "sessions"));
-  } catch (error) {
-    if (error.code === "ENOENT") names = [];
-    else throw error;
-  }
-  const values = scanRuns(home);
-  const ids = new Set([
-    ...names.filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)),
-    ...values.map((r) => r.sessionId).filter(Boolean),
-  ]);
-  const sessions = [];
-  for (const id of ids) {
-    const metadata = readSession(home, id);
-    if (!all && metadata.cwd !== directory) continue;
-    const runs = sessionRuns(values, id);
-    if (!runs.length) continue;
-    const dates = runs
-      .flatMap((run) => [
-        run.createdAt,
-        run.endedAt,
-        ...run.stages.flatMap((stage) => [stage.startedAt, stage.endedAt]),
-      ])
-      .filter(
-        (date) => typeof date === "string" && Number.isFinite(Date.parse(date)),
-      );
-    sessions.push({
-      ...metadata,
-      turnCount: runs.length,
-      updatedAt: dates.reduce((a, b) =>
-        Date.parse(a) > Date.parse(b) ? a : b,
-      ),
-      status: runs.at(-1).status,
-    });
-  }
-  return sessions.sort(
-    (a, b) =>
-      Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
-      a.id.localeCompare(b.id),
-  );
 }
 
 /** Local trusted filesystem only. Claims never expire and never delete a successor.
@@ -598,8 +314,20 @@ function acquireDirectoryWriter(directory, onLost = () => {}) {
     } catch {
       /* onLost already notified */
     }
-  }, 100);
+  }, 500);
   watch.unref();
+  const pruneOldGenerations = () => {
+    try {
+      const prior = claims().filter((g) => g < generation - 1);
+      for (const old of prior) {
+        const relPath = join(directory, `${old}.released`);
+        if (!existsSync(relPath)) continue;
+        try { unlinkSync(join(directory, `${old}.json`)); } catch {}
+        try { unlinkSync(relPath); } catch {}
+      }
+    } catch { /* Pruning is strictly best-effort. */ }
+  };
+  pruneOldGenerations();
   return {
     assertOwned,
     release() {
@@ -616,6 +344,7 @@ function acquireDirectoryWriter(directory, onLost = () => {}) {
         assertOwned,
       );
       released = true;
+      pruneOldGenerations();
     },
   };
 }

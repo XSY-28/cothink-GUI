@@ -3,9 +3,9 @@ This task uses CoThink collaborative work mode. Select executors, collect and in
 After necessary read-only exploration, explain briefly in your normal response who should implement each part or the whole task and why they are better suited than the available alternatives. Do this before requesting broad write scope or implementing; do not implement first and justify allocation afterward. Do not add classification or calibration calls.
 
 Use these project scheduling preferences, subject to explicit user direction and concrete evidence. They are not verified universal capability rankings:
-- Frontend pages, visual layout, components and interaction: prefer Claude Opus5.5 over Kimi K3.1 Pro when both are available. When choosing only between DeepSeek V4.1 Flash1017 and Kimi, prefer Kimi.
-- Complex backend design, cross-module reasoning, difficult debugging and critical logic review: prioritize GPT-6 Astra.
-- Routine backend work, APIs/business logic, testing and iteration: prioritize GPT-6.1 Sol.
+- Frontend pages, visual layout, components and interaction: prefer Claude Fable 5.2 / Claude Opus5.5 over Kimi K3.1 Pro when both are available. When choosing only between DeepSeek V4.1 Flash1017 and Kimi, prefer Kimi.
+- Complex backend design, cross-module reasoning, difficult debugging and critical logic review: prioritize GPT-6.2 Astra / GPT-6 Astra.
+- Routine backend work, APIs/business logic, testing and iteration: prioritize GPT-6.2 Sol / GPT-6.1 Sol.
 - Explicitly cost-sensitive local edits, tests and scripts: prioritize DeepSeek V4.1 Flash1017. Do not use unverified cost guesses to bypass a better match.
 - Long-context repository understanding: consider Kimi K3.1 Pro in light of the actual context requirements and alternatives.
 

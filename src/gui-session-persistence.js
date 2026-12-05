@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
 import { SessionManager, CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
 import { acquireSessionWriter, sessionWriterBusy, writePrivateBytes } from "./storage.js";
-import { sessionStateError } from "./session-ui-state.js";
+import { readHomeDraft, sessionStateError } from "./session-ui-state.js";
 import { existingNeutralDirectory, readSessionProject, readSessionWorkspace } from "./conversation.js";
-import { isWorkspaceId, isWorkspaceProject, sameWorkspaceDirectory, workspaceError, deleteGuiWorkspace, sessionTeamWasDeleted, workspaceForSession } from "./gui-workspace-state.js";
+import { isWorkspaceId, isWorkspaceProject, sameWorkspaceDirectory, workspaceError, deleteGuiWorkspace, recordDeletedGuiSession, sessionTeamWasDeleted, workspaceForSession } from "./gui-workspace-state.js";
 
 // Summaries deliberately omit unidentifiable histories. Creation must also inspect
 // UUID-bearing filenames, so a damaged header cannot make an occupied ID look free.
@@ -156,16 +156,37 @@ export function branchFacts(manager) {
   }));
 }
 
+function cleanupSessionSidecars(home, sessionId) {
+  for (const target of [
+    join(home, "session-ui", sessionId + ".json"),
+    join(home, "gui-ui", "sessions", sessionId + ".json"),
+    join(home, "gui-ui", "sessions", sessionId + ".locks"),
+    join(home, "pi", "sessions", sessionId + ".locks"),
+    join(home, "gui-materials", "intents", sessionId),
+  ]) {
+    try { rmSync(target, { recursive: true, force: true }); }
+    catch { /* Best-effort sidecar cleanup; main deletion already committed. */ }
+  }
+}
+
 export async function deleteTeamConversations(home,args,infos,table,current,{holders,busySessions,signature,releaseHolder}) {
   const related = new Set(infos.filter(info =>
     (info.branches ?? []).some(branch => projectMembership(branch,table).workspaceId === current.id)).map(info => info.id));
   for (const [id,holder] of holders)
     if (projectMembership(workspaceFacts(holder.sessionManager),table).workspaceId === current.id) related.add(id);
+  const lockedIds = new Set();
   const verify = () => {
     if (busySessions.some(id => related.has(id)))
       throw workspaceError("WORKSPACE_CONFLICT","此 Team 正在执行任务或插件命令，请结束后再删除。",current);
-    if ([...related].some(id => !holders.has(id) && sessionWriterBusy(join(home,"pi"),id)))
+    if ([...related].some(id => !holders.has(id) && !lockedIds.has(id) && sessionWriterBusy(join(home,"pi"),id)))
       throw workspaceError("WORKSPACE_CONFLICT","此 Team 的对话正被另一窗口占用，请先关闭该窗口。",current);
+    try {
+      const pending = readHomeDraft(home);
+      if (pending?.pendingCreateSessionId && pending.targetWorkspaceId === current.id)
+        throw workspaceError("WORKSPACE_CONFLICT","首页有待确认创建指向此 Team，请先核对或清理后再删除。",current);
+    } catch (error) {
+      if (error.code === "WORKSPACE_CONFLICT") throw error;
+    }
   };
   // A legacy Pi file can contain branches owned by different Teams.
   // Remove the whole file only when every branch belongs to this Team.
@@ -175,9 +196,13 @@ export async function deleteTeamConversations(home,args,infos,table,current,{hol
   try {
     verify();
     for (const info of files) {
-      if (!holders.has(info.id)) locks.push(acquireSessionWriter(join(home,"pi"),info.id));
+      if (!holders.has(info.id)) {
+        locks.push(acquireSessionWriter(join(home,"pi"),info.id));
+        lockedIds.add(info.id);
+      }
     }
     const removed = deleteGuiWorkspace(home,args,files.map(info=>info.id),()=>{
+      verify();
       for (const lock of locks) lock.assertOwned();
       for (const info of files) {
         holders.get(info.id)?.assertOwned();
@@ -185,16 +210,53 @@ export async function deleteTeamConversations(home,args,infos,table,current,{hol
           throw workspaceError("WORKSPACE_CONFLICT","对话已变化，请重新确认删除。",current);
       }
     });
-    // The table commit already removed these conversations from CoThink.
-    // File cleanup on Windows can be delayed by an open OS handle.
+    // Release every related holder (including unpersisted or multi-branch holders) before
+    // unlinking history files so Windows handles are closed before removal.
+    for (const id of related) {
+      try { await releaseHolder(id); }
+      catch { removed.warning = "Team 已删除，部分对话资源仍被占用。"; }
+    }
+    for (const lock of locks.splice(0)) lock.release();
     for (const info of files) {
       try { unlinkSync(info.path); }
       catch (error) {
         if (error.code !== "ENOENT") removed.warning = "Team 已删除，部分本地历史文件未能清理。";
       }
-      try { await releaseHolder(info.id); }
-      catch { removed.warning = "Team 已删除，部分对话资源仍被占用。"; }
+      cleanupSessionSidecars(home, info.id);
     }
     return removed;
   } finally { for (const lock of locks) lock.release(); }
+}
+
+export async function deleteSingleConversation(home, sessionId, info, { holders, busySessions, signature, releaseHolder }) {
+  if (!isWorkspaceId(sessionId)) throw sessionStateError("INVALID_ID", "会话 ID 无效。");
+  if (busySessions.includes(sessionId))
+    throw sessionStateError("SESSION_BUSY", "此对话正在执行任务或插件命令，请结束后再删除。");
+  if (!holders.has(sessionId) && sessionWriterBusy(join(home, "pi"), sessionId))
+    throw sessionStateError("SESSION_BUSY", "此对话正被另一窗口占用，请先关闭该窗口。");
+  let lock = null;
+  try {
+    if (info && !holders.has(sessionId)) lock = acquireSessionWriter(join(home, "pi"), sessionId);
+    const removed = recordDeletedGuiSession(home, sessionId, () => {
+      if (busySessions.includes(sessionId))
+        throw sessionStateError("SESSION_BUSY", "此对话正在执行任务或插件命令，请结束后再删除。");
+      lock?.assertOwned();
+      holders.get(sessionId)?.assertOwned();
+      if (info && signature(info.path) !== info.stamp)
+        throw sessionStateError("SESSION_STATE_CONFLICT", "对话已变化，请刷新后再删除。");
+    });
+    try { await releaseHolder(sessionId); }
+    catch { removed.warning = "对话已删除，部分资源仍被占用。"; }
+    if (lock) { lock.release(); lock = null; }
+    if (info?.path) {
+      try { unlinkSync(info.path); }
+      catch (error) {
+        if (error.code !== "ENOENT") removed.warning = "对话已删除，部分本地历史文件未能清理。";
+      }
+    }
+    cleanupSessionSidecars(home, sessionId);
+    return removed;
+  } finally {
+    lock?.release();
+  }
 }

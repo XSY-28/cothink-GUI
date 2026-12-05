@@ -16,7 +16,7 @@ const englishFileAction = /^(?:please\s+)?(?:create|generate|build|edit|modify|u
 const filePath = /(?:^|[\s/`“"（(]|(?<=[\p{Script=Han}]))[\p{L}\p{N}_-]+\.(?:html?|svg|css|[cm]?js|tsx?|jsx|md|txt|json|ya?ml|py|csv|pdf|docx?|xlsx?)(?=$|[\s/`”"）),，。！？]|\.(?=\s|$))/iu;
 const chineseFileTarget = /(?:文件(?:夹)?|目录|网页)(?=$|[\s，。！、？,.!?]|(?:到|至|并|放在|保存在))|(?:html|svg)\s*(?:界面|页面|图像|插图|文件)/iu;
 const englishFileTarget = /^(?:(?:(?:html|svg|text|markdown|csv|json)\s+)?files?|folders?|director(?:y|ies)|web ?pages?|(?:html|svg)\s+(?:pages?|interfaces?|images?))\b/i;
-const inlineOnly = /(?:只(?:给|输出|贴)(?:我)?(?:代码|示例)|(?:贴|发|展示|输出)(?:在|到)(?:这条|本次|当前|这个)?(?:聊天|对话|回复)(?:里|中)|只在(?:聊天|对话|回复)(?:里|中)|(?:不要|不用|无需)(?:创建|修改|写入?|生成|保存)文件)|\bin (?:this|the) chat\b/iu;
+const inlineOnly = /(?:只(?:给|输出|贴)(?:我)?(?:代码|示例)|(?:贴|发|展示|输出)(?:在|到)(?:这条|本次|当前|这个)?(?:聊天|对话|回复)(?:里|中)|只在(?:聊天|对话|回复)(?:里|中)|(?:不要|不用|无需)(?:创建|修改|写入?|生成|保存)文件|(?:写|给|提供)(?:一?段|一?个)?[^\n，。！？]{0,30}(?:代码示例|代码片段|示例(?:代码)?|例子))|\b(?:in (?:this|the) chat|(?:code )?(?:snippet|example))\b/iu;
 
 function requestLines(input) {
   let fence;
@@ -52,6 +52,7 @@ export function isGuiFileTask(input, { fileWork = false } = {}) {
 }
 
 const wholeTurnScope = /^(?:全程|整(?:个任务|轮(?:任务)?|次)|本轮(?:任务)?|生成过程|模型调用)(?:都|也|必须|要|\s)*/u;
+const prohibitWebSearchOnly = /^(?:不要|不用|无需|不)联网(?:搜索|查(?:询|找)|检索)/u;
 const prohibitNetwork = /^(?:不联网|(?:不允许|不得|禁止|不许|不准|不能|不要)(?:联网|访问(?:互联网|网络)|使用(?:互联网|网络))|no (?:internet|network)(?: access)?\b|do not (?:connect to|use) the internet\b)/iu;
 const prohibitCloudModel = /^(?:(?:不要|禁止|不允许|不得)调用(?:在线|远程|云端)模型|the (?:whole|entire) task must (?:stay|be) offline|do not (?:call|use) (?:any )?(?:remote|cloud) models?)/iu;
 const localOnly = /^(?:只|仅)?(?:用|使用|依靠)(?:本地|离线)(?:知识|模型)/u;
@@ -62,7 +63,7 @@ export function guiNetworkChoice(input, {networkMode} = {}) {
   const clauses=requestLines(input).flatMap(line=>line.split(/[，,。；;！!？?]/u)
     .map(clause=>clause.trim().replace(/^请\s*/u,""))
     .filter(text=>!explanation.test(text)));
-  const networkProhibited=clauses.some(text=>prohibitNetwork.test(text));
+  const networkProhibited=clauses.some(text=>!prohibitWebSearchOnly.test(text)&&prohibitNetwork.test(text));
   const wholeTurn=clauses.some(text=>{
     const scope=text.match(wholeTurnScope);
     if (!scope) return prohibitCloudModel.test(text);

@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export function useConversationReading({session,inert,readingPosition,recordView}) {
   const scroll = useRef(null);
   const reading = useRef({position:null,following:true,seen:new Set()});
-  const anchorTimer = useRef(null), writeView = useRef(recordView);
+  const anchorTimer = useRef(null), scrollRaf = useRef(null), writeView = useRef(recordView);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
   writeView.current = recordView;
   function recordVisible() {
     const root = scroll.current;
@@ -19,10 +20,13 @@ export function useConversationReading({session,inert,readingPosition,recordView
       void writeView.current(session.id,{seen:{taskId,resultRevision}});
     }
   }
-  function onScroll() {
+  function measureScroll() {
+    scrollRaf.current = null;
     const root = scroll.current;
     if (!root || !session || inert || document.visibilityState !== "visible") return;
-    reading.current.following = root.scrollHeight - root.clientHeight - root.scrollTop <= 36;
+    const distance = root.scrollHeight - root.clientHeight - root.scrollTop;
+    reading.current.following = distance <= 36;
+    setAwayFromBottom(distance > 180);
     recordVisible();
     const top = root.getBoundingClientRect().top;
     const region = [...root.querySelectorAll("[data-reading-part]")].find(node=>node.getBoundingClientRect().bottom > top);
@@ -37,6 +41,21 @@ export function useConversationReading({session,inert,readingPosition,recordView
       save();
     },250)};
   }
+  function onScroll() {
+    if (scrollRaf.current != null) return;
+    if (typeof window?.requestAnimationFrame === "function") {
+      scrollRaf.current = window.requestAnimationFrame(measureScroll);
+    } else {
+      measureScroll();
+    }
+  }
+  const scrollToBottom = useCallback(() => {
+    const root = scroll.current;
+    if (!root) return;
+    reading.current.following = true;
+    setAwayFromBottom(false);
+    root.scrollTop = root.scrollHeight;
+  }, []);
   useLayoutEffect(()=>{
     const root = scroll.current, position = readingPosition;
     if (!root || !session || position?.sessionId !== session.id) return;
@@ -47,10 +66,18 @@ export function useConversationReading({session,inert,readingPosition,recordView
       if (target && !node) return;
       reading.current = {position,following:!target,seen:new Set()};
       root.scrollTop = node ? node.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop + target.offsetPx : root.scrollHeight;
+      setAwayFromBottom(root.scrollHeight - root.clientHeight - root.scrollTop > 180);
       if (node && position.jump) node.focus({preventScroll:true});
-    } else if (reading.current.following) root.scrollTop = root.scrollHeight;
+    } else if (reading.current.following) {
+      root.scrollTop = root.scrollHeight;
+      setAwayFromBottom(false);
+    }
   },[session?.id,session?.turns,readingPosition]);
   useLayoutEffect(()=>()=>{
+    if (scrollRaf.current != null) {
+      window.cancelAnimationFrame?.(scrollRaf.current);
+      scrollRaf.current = null;
+    }
     const queued=anchorTimer.current;
     if (!queued) return;
     clearTimeout(queued.timer);
@@ -73,5 +100,5 @@ export function useConversationReading({session,inert,readingPosition,recordView
       document.removeEventListener("visibilitychange",recordVisible);
     };
   },[session?.id,session?.turns,session?.view,inert,readingPosition]);
-  return {scroll,onScroll};
+  return {scroll,onScroll,awayFromBottom,scrollToBottom};
 }

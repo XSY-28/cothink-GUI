@@ -12,39 +12,20 @@ import { Settings } from "./Settings.jsx";
 import { ProjectDialog, WorkspaceDialog } from "./ProjectDialog.jsx";
 import { TeamPanel } from "./features/teams/TeamPanel.jsx";
 import { Modal } from "./Modal.jsx";
+import { useDesktopIntegration } from "./useDesktopIntegration.js";
+import { PluginDialog, HelpDialog, DeleteSessionDialog, WorkspaceRename } from "./AppDialogs.jsx";
 import { MaterialPicker, MaterialPreview } from "./MaterialPicker.jsx";
 import {ExtensionPrompt, SkillChoices} from "./ExtensionDialogs.jsx";
 
 export function App() {
   const [api] = useState(() => createApi(consumeToken()));
-  const {state, commands} = useGuiWorkspace(api);
+  const {state, commands} = useGuiWorkspace(api, { loadTaskOnOpen: false });
   const {bootstrap: boot, session, task, selectedSessionId} = state;
   const [view, dispatch] = useReducer(workspaceViewReducer, initialView, () => readDisplayPreferences(localStorage));
-  const [title, setTitle] = useState("");
   const [toast, setToast] = useState("");
   const [notesHidden, setNotesHidden] = useState(false);
-  const closeBoundary=useRef(null), resumeInput=useRef(null), resumeChoice=useRef(null);
-  useEffect(()=>{
-    const bridge=window.cothinkDesktop;
-    if(!bridge)return;
-    return bridge.onPrepareClose(async({requestId,phase})=>{
-      if(phase === "resume") {
-        if(closeBoundary.current===requestId){closeBoundary.current=null;document.body.inert=false;}
-        return;
-      }
-      closeBoundary.current=requestId;
-      // Freeze all input/metadata controls across the final backend-confirmed
-      // save and acknowledgement. Native hide/show or failure resumes editing.
-      document.body.inert=true;
-      try {
-        await commands.flushAllDrafts();
-        if(closeBoundary.current===requestId)bridge.acknowledgeClose({requestId,saved:true});
-      } catch(error) {
-        if(closeBoundary.current===requestId){closeBoundary.current=null;document.body.inert=false;}
-        commands.setError(error.message);bridge.acknowledgeClose({requestId,saved:false});
-      }
-    });
-  },[commands]);
+  const [previewReloadKey, setPreviewReloadKey] = useState(0);
+  const resumeInput=useRef(null), resumeChoice=useRef(null);
   const theme = view.theme;
   const setTheme = useDisplayTheme(theme,dispatch,setToast);
   const [compact, setCompact] = useState(() => matchMedia("(max-width: 1179px)").matches);
@@ -55,8 +36,9 @@ export function App() {
   const preview = detailOpen && selection.tab === "reply-preview" ? selection.preview : null;
   const detailTaskId = detailOpen && !preview ? selection.taskId : null;
   useEffect(() => {
-    if (!detailTaskId || task?.id !== detailTaskId) void commands.selectTask(detailTaskId, selectedSessionId);
-  }, [detailTaskId, selectedSessionId, task?.id, commands.selectTask]);
+    const currentId = task?.id ?? null;
+    if ((detailTaskId ?? null) !== currentId) void commands.selectTask(detailTaskId, selectedSessionId);
+  }, [detailTaskId, selectedSessionId, task?.id, commands]);
   const navOpen = mobile && view.navigation.mobileOpen;
   const showNotes = !!boot.releaseNotes?.unread && !notesHidden;
   const overlay = view.overlay;
@@ -177,7 +159,16 @@ export function App() {
     }
     await safely(commands.createSession({workspaceId}));
   }
-  const navigationCommands = {...commands, requestRename:row=>setOverlay({kind:"rename",sessionId:row.id,title:row.title})};
+  const navigationCommands = {
+    ...commands,
+    requestRename: row => setOverlay({kind:"rename",sessionId:row.id,title:row.title}),
+    requestDeleteSession: row => setOverlay({kind:"delete-session",row}),
+    exportSession: async (id, format) => {
+      const res = await commands.exportSession(id, format);
+      setToast(`已导出 ${res.filename}`);
+      return res;
+    },
+  };
   const closeNavigation = () => dispatch({type: "navigation", change: {mobileOpen: false}});
   function dismissNavigation() {
     closeNavigation();
@@ -232,6 +223,8 @@ export function App() {
     const timer = setTimeout(() => setToast(""), 3000);
     return () => clearTimeout(timer);
   }, [toast]);
+  useDesktopIntegration({commands,session,workspace,activeTaskId:boot.active?.taskId,modalOpen,
+    openSearch:()=>openPicker("all"),createConversation,openSettings:()=>setOverlay({kind:"settings"})});
   // Drawer keyboard behavior belongs to its carrier, not the task or navigation data.
   useEffect(() => {
     if (modalOpen || (!navOpen && !detailOpen)) return;
@@ -241,16 +234,35 @@ export function App() {
   function currentOverlayError(error) {
     return {...overlay,busy:false,error:error.message};
   }
-  async function updateWorkspace(change) {
+  async function updateWorkspace(change, targetRow = workspace, { keepOpen = false } = {}) {
     const deleting = overlay?.kind === "delete-team";
-    if ((!deleting && !workspace) || overlayRef.current !== overlay || overlay.busy) return;
+    const row = deleting ? overlay.row : (targetRow ?? overlay?.row ?? workspace);
+    if ((!deleting && !row) || overlayRef.current !== overlay || overlay.busy) return;
     const saving = {...overlay,busy:true,error:null};
     setOverlay(saving);
     try {
       if (deleting) {
         const result = await commands.deleteWorkspace(overlay.row);
         setToast(result.warning || "Team 已删除");
-      } else await commands.updateWorkspace(workspace,change);
+      } else {
+        const updated = await commands.updateWorkspace(row, change);
+        if (keepOpen && overlayRef.current === saving) {
+          setOverlay({ ...overlay, row: updated, busy: false, error: null });
+          return;
+        }
+      }
+      if (overlayRef.current === saving) setOverlay(null);
+    } catch (error) {
+      if (overlayRef.current === saving) setOverlay(currentOverlayError(error));
+    }
+  }
+  async function confirmDeleteSession() {
+    if (overlay?.kind !== "delete-session" || overlayRef.current !== overlay || overlay.busy) return;
+    const saving = {...overlay, busy: true, error: null};
+    setOverlay(saving);
+    try {
+      const result = await commands.deleteSession(overlay.row.id);
+      setToast(result?.warning || "对话已删除");
       if (overlayRef.current === saving) setOverlay(null);
     } catch (error) {
       if (overlayRef.current === saving) setOverlay(currentOverlayError(error));
@@ -265,6 +277,7 @@ export function App() {
     {navOpen && <button className="nav-scrim" aria-label="关闭导航" onClick={dismissNavigation} />}
     <Navigation workspaces={boot.workspaces} workspaceId={state.workspaceId} ready={state.ready} mobileOpen={navOpen}
       onOpenWorkspace={openWorkspace} onNewConversation={createConversation} onSearch={()=>openPicker("all")} onCreate={openCreateTeam}
+      onManageWorkspace={row=>setOverlay({kind:"workspace",row})}
       onDeleteWorkspace={(row,trigger)=>setOverlay({kind:"delete-team",row,trigger})}
       onSettings={()=>setOverlay({kind:"settings"})} connection={state.connection}
       updateLabel={boot.updates?.status === "available" ? "有新版本" : boot.releaseNotes?.unread ? "更新记录未读" : null}
@@ -290,30 +303,21 @@ export function App() {
       <button className="detail-scrim" aria-label="关闭任务详情" onClick={closeDetails} inert={modalOpen || navOpen} />
       <aside className="detail-wrapper glass is-open" ref={detail} tabIndex={-1} inert={modalOpen || navOpen}
         role={compact ? "dialog" : "complementary"} aria-modal={compact ? true : undefined} aria-label="阅读面板">
-        <DetailHeader preview={preview} onClose={closeDetails}/>
-        {preview ? <ReplyPreviewFrame key={selection.taskId+":"+preview.offset} source={preview.source}/> : selection.tab === "files" ? <FilePanel task={state.tasksById[selection.taskId] || null} sessionId={session?.id}
+        <DetailHeader preview={preview} onClose={closeDetails} onReload={preview ? ()=>setPreviewReloadKey(n=>n+1) : undefined}/>
+        {preview ? <ReplyPreviewFrame key={`${selection.taskId}:${preview.offset}:${previewReloadKey}`} source={preview.source}/> : selection.tab === "files" ? <FilePanel task={state.tasksById[selection.taskId] || null} sessionId={session?.id}
           selection={view.filesBySession[selectedSessionId]} commands={commands}
           onRecords={()=>openDetails(selection.taskId,"collaboration")}
           onSelection={change=>dispatch({type:"files",sessionId:selectedSessionId,selection:{...view.filesBySession[selectedSessionId],...change}})}/>
-          : <Collaboration task={state.tasksById[selection.taskId] || null} expanded tab={selection.tab || "collaboration"}
+          : <Collaboration task={state.tasksById[selection.taskId] || null} expanded hideClose tab={selection.tab || "collaboration"}
           setTab={tab => openDetails(selection.taskId,tab)}
           onExpand={() => {}} onClose={closeDetails} commands={commands} />}
       </aside>
     </>}
     <div style={{display:"contents"}} inert={!!prompt}>
-    {overlay?.kind === "plugins" && <Modal title="插件命令" onClose={closeOverlay}>
-      <div className="plugin-actions">
-        {overlay.error&&<p role="alert" className="error-text">{overlay.error}</p>}
-        {!overlay.items ? <p role="status">正在读取插件命令…</p> : <>
-          {!overlay.items.length && <p>没有已注册的插件命令。</p>}
-          {overlay.items.map(item => <button key={item.name} aria-label={"/" + item.name} onClick={() => {
-            setOverlay(null);
-            safely(commands.runPluginCommand(overlay.sessionId, item.name).then(commands.refresh));
-          }}><strong>/{item.name}</strong> {item.description}</button>)}
-        </>}
-        <button disabled={!overlay.items} onClick={() => showPlugins(overlay.sessionId, true)}>重载插件</button>
-      </div>
-    </Modal>}
+    {overlay?.kind === "plugins" && <PluginDialog overlay={overlay} onClose={closeOverlay} onReload={()=>showPlugins(overlay.sessionId,true)}
+      onRun={name=>{setOverlay(null);safely(commands.runPluginCommand(overlay.sessionId,name).then(commands.refresh));}}/>}
+    {overlay?.kind==="help"&&<HelpDialog onClose={closeOverlay} onSettings={()=>openLocal("settings")} onTeam={openTeam}/>}
+    {overlay?.kind === "delete-session" && <DeleteSessionDialog overlay={overlay} onClose={closeOverlay} onConfirm={confirmDeleteSession}/>}
     {overlay?.kind === "settings" && <Settings boot={boot} initialTab={overlay.section}
       session={session} theme={theme} onTheme={setTheme} showNotes={overlay.showNotes} commands={{...navigationCommands, openSession:async (id,taskId,fileRef,field)=>{await openSession(id,taskId,fileRef,field);closeOverlay();}, openWorkspace:async row=>{closeOverlay();await openWorkspace(row);}}} onOpenTeam={openTeam} onClose={closeOverlay} />}
     {overlay?.kind === "team" && (!onboardingRoster || inOnboardingSession) &&
@@ -347,13 +351,6 @@ export function App() {
         {overlay.error?<p className="error-text" role="alert">{overlay.error}</p>:<MaterialPreview blob={overlay.blob} name={overlay.item.name}/>}
       </div>
     </Modal>}
-    {overlay?.kind==="help"&&<Modal title="CoThink 帮助" onClose={closeOverlay}>
-      <div className="dialog-body">
-        <p>Enter 发送，Shift+Enter 换行；可从“+”添加材料或选择技能。在“对话操作”中可设置下一条消息的限制。</p>
-        <p><code>/settings</code> 打开设置，<code>/team</code> 或 <code>/models</code> 打开阵容，<code>/help</code> 打开本页。</p>
-        <div className="form-actions"><button onClick={()=>openLocal("settings")}>打开设置</button><button onClick={openTeam}>打开阵容</button></div>
-      </div>
-    </Modal>}
     {overlay?.kind === "picker" && <Modal title={overlay.scope === "all" ? "搜索" : "对话"} className="picker-modal" onClose={closeOverlay}>
       <ConversationPicker state={state} workspace={workspace} commands={navigationCommands} scope={overlay.scope} busy={overlay.busy}
         onOpenSession={openFromPicker} onOpenWorkspace={row=>{setOverlay(null);openWorkspace(row);}}
@@ -369,22 +366,20 @@ export function App() {
         }} />
       {overlay.error && <p className="error-text" role="alert">{overlay.error}</p>}
     </Modal>}
-    {["create-team","bind-team"].includes(overlay?.kind) && <ProjectDialog key={overlay.kind} firstRun={overlay.firstRun}
-      commands={commands} projects={projects} rosters={boot.teams} recentRosterId={boot.currentTeamId} workspace={overlay.kind === "bind-team" ? workspace : null}
+    {["create-team","bind-team"].includes(overlay?.kind) && <ProjectDialog key={`${overlay.kind}:${overlay.row?.id ?? ""}`} firstRun={overlay.firstRun}
+      commands={commands} projects={projects} rosters={boot.teams} recentRosterId={boot.currentTeamId} workspace={overlay.kind === "bind-team" ? (overlay.row ?? workspace) : null}
       onOpenExisting={row=>{setOverlay(null);openWorkspace(boot.workspaces?.find(item=>item.id === row.id) ?? row);}}
       onSaved={projectSaved}
       onClose={closeOverlay} />}
     {["workspace","delete-team"].includes(overlay?.kind) && <WorkspaceDialog overlay={overlay} workspace={workspace}
-      workspaceId={state.workspaceId} workspaceError={session?.workspaceError} onClose={closeOverlay}
-      onRename={()=>{setTitle(workspace.name);setOverlay({kind:"rename-team"});}}
-      onBind={()=>setOverlay({kind:"bind-team"})} onChange={updateWorkspace}/>}
-    {overlay?.kind === "rename-team" && <Modal title="重命名" onClose={closeOverlay}>
-      <form onSubmit={event=>{event.preventDefault();void updateWorkspace({name:title.trim()});}}>
-        <label>名称<input required maxLength={160} value={title} onChange={event=>setTitle(event.target.value)}/></label>
-        <div className="form-actions"><button className="primary" disabled={overlay.busy || !title.trim()}>保存名称</button></div>
-        {overlay.error && <p className="error-text" role="alert">{overlay.error}</p>}
-      </form>
-    </Modal>}
+      workspaceId={state.workspaceId} workspaceError={session?.workspaceError} rosters={boot.teams} onClose={closeOverlay}
+      onRename={row=>setOverlay({kind:"rename-team",row:row??workspace})}
+      onBind={row=>setOverlay({kind:"bind-team",row:row??workspace})}
+      onDelete={row=>setOverlay({kind:"delete-team",row})}
+      onChange={updateWorkspace}/>}
+    {overlay?.kind === "rename-team" && <WorkspaceRename key={overlay.row?.id ?? workspace?.id}
+      initialName={(overlay.row ?? workspace)?.name ?? ""} busy={overlay.busy} error={overlay.error}
+      onSave={name=>updateWorkspace({name}, overlay.row ?? workspace)} onClose={closeOverlay} />}
     {overlay?.kind === "rename" && <ConversationRename key={overlay.sessionId} initialTitle={overlay.title}
       onSave={title=>commands.renameSession({sessionId:overlay.sessionId,title})} onClose={closeOverlay}/>}
     </div>
@@ -393,3 +388,4 @@ export function App() {
     {toast && <div className="toast" role="status">{toast}</div>}
   </div>;
 }
+

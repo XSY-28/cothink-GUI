@@ -2,6 +2,13 @@
 
 这里记录随安装包交付的 CoThink 变化。启动摘要只显示当前版本的前三项；完整记录可用 `/changelog` 离线查看。
 
+### 2026-12-06 本地收官完善（未安装 / final-polish 分支）
+
+- **模型、认证与安全**：修复 `secretValues` 覆盖 OAuth `access`/`refresh` 与 `Authorization` 请求头且不误脱敏 `max_completion_tokens`，损坏 `auth.json`/`models.json` 不再崩溃；修复 `importLegacyConfig` 备份权限 TOCTOU 窗口；修复 `claude-fable-5-2` 规范化与直连审查身份、`chatgpt.com` Codex 身份、Anthropic `/v1/models` 与 OpenRouter 能力探测字段、Vercel AI Gateway `max` 思考档位；自定义服务商改用直接锁保护写入（失败自动回滚），新增 `openai-responses`、`reasoning` 与图片输入开关以及 `provider.remove` 清除认证；目录浏览与新建拒绝隐藏目录与 `COTHINK_HOME`；`revealGuiDirectory` 改用非阻塞 detached `spawn`。
+- **后端性能与架构**：拆出 `src/gui-extension-bridge.js`、`src/gui-catalog-service.js`、`src/gui-session-export.js`；新增 `session.delete`、`team.update`、`workspace.update(avatarId)`、`GET /api/health`、`GET /api/session-export` 与流式正文/阶段推送；对 `request-journal` 实施批量刷盘、`task.finish()` 清理已折叠事件日志、`storage` 清理已释放旧锁代际、`gui-materials` 避免读取路径逐项 `fsync` + 哈希重算、`gui-server` 增加超时/并发上限/SSE `drain` 背压与心跳。
+- **前端界面与桌面壳**：修复深色模式气泡/发送按钮对比度、宽弹窗滚动裁剪与未定义 CSS 变量；增加代码语法高亮、`\(...\)`/`\[...\]` 数学公式归一化、统一差异着色、实时流式回复与回到底部浮钮、单条对话删除与 Markdown/JSON 导出、Team 头像/目录/默认阵容编辑、阵容原地编辑、主题「跟随系统」与 `Cmd/Ctrl+K`/`N`/`,` 快捷键；侧栏 Team 稳定排序防点击跳动；Electron 主进程支持窗口尺寸持久化、暗色预读防闪白、页面崩溃直接重载、右键菜单与后台 `desktop-host.log` 诊断日志。
+- **编排、提示词与工程卫生**：修正子监督 `collect()` 串读主模型报告与围栏 JSON 评审裁决解析；收敛 `gui-turn-options` 对「不要联网搜索」和「写代码示例」的误拦截；清理 `storage.js`/`thinking.js` 零调用 v1 死代码与过期提示词；Vite 分离 React/KaTeX/Markdown 依赖 chunk；补齐 12 个此前未接入脚本的测试及新增回归测试并接入 CI。仅完成本地无 Docker 与无真实模型验证，未打包安装或发布。
+
 ## 0.8.14-desktop.37
 
 - 右键单击侧栏 Team 头像，选择「删除 Team」并确认，可连同该 Team 下的对话一起移除。项目文件夹和其他 Team 会保留。
